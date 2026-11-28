@@ -38,6 +38,21 @@ static void setMacActivationPolicy(bool regular, const void *iconBytes, int icon
 		dispatch_sync(dispatch_get_main_queue(), apply);
 	}
 }
+
+static void activateMacApp(void) {
+	void (^apply)(void) = ^{
+		if (NSApp == nil) {
+			return;
+		}
+		[NSApp unhide:nil];
+		[NSApp activateIgnoringOtherApps:YES];
+	};
+	if ([NSThread isMainThread]) {
+		apply();
+	} else {
+		dispatch_sync(dispatch_get_main_queue(), apply);
+	}
+}
 */
 import "C"
 import "unsafe"
@@ -50,4 +65,8 @@ func setDockVisible(visible bool, appIcon []byte) {
 		length = C.int(len(appIcon))
 	}
 	C.setMacActivationPolicy(C.bool(visible), ptr, length)
+}
+
+func activateApp() {
+	C.activateMacApp()
 }

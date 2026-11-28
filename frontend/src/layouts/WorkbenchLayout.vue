@@ -1,29 +1,35 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import NoticeToast from '@/components/common/NoticeToast.vue'
-import UpdateDialog from '@/components/common/UpdateDialog.vue'
 import VpnChallengeDialog from '@/components/vpn/VpnChallengeDialog.vue'
+import { useAppBootstrap } from '@/composables/useAppBootstrap'
 import { useGlobalShortcuts } from '@/composables/useGlobalShortcuts'
 import AppSidebar from '@/layouts/AppSidebar.vue'
 import DesktopChrome from '@/layouts/DesktopChrome.vue'
 import { ROUTE_NAMES } from '@/router'
 import { useDesktopWindowStore } from '@/stores/useDesktopWindowStore'
 import { useProfilesStore } from '@/stores/useProfilesStore'
-import { useSystemStore } from '@/stores/useSystemStore'
+import { useUpdateStore } from '@/stores/useUpdateStore'
 import { useVpnStore } from '@/stores/useVpnStore'
+
+useAppBootstrap()
+useGlobalShortcuts()
 
 const route = useRoute()
 const router = useRouter()
 const desktopWin = useDesktopWindowStore()
 const profilesStore = useProfilesStore()
 const vpnStore = useVpnStore()
-const systemStore = useSystemStore()
-
-useGlobalShortcuts()
+const updateStore = useUpdateStore()
 
 const isSettings = computed(() => Boolean(route.meta.settings))
+// 设置页使用独立出口，当前工作区与表单草稿保留在同一会话内。
+const workbenchRoute = shallowRef(isSettings.value ? undefined : router.currentRoute.value)
+watch(router.currentRoute, (next) => {
+  if (!next.meta.settings) workbenchRoute.value = next
+})
 const isCreating = computed(() => route.name === ROUTE_NAMES.profileCreate)
 
 const chromeTitle = computed(() => {
@@ -76,7 +82,7 @@ const handleOpenSettings = () => {
         :vpn-state="vpnStore.state"
         :platform="desktopWin.platform"
         :is-creating="isCreating"
-        :has-update="systemStore.hasUpdate"
+        :has-update="updateStore.hasUpdateBadge"
         :busy="vpnStore.busyAction"
         :pending-action="vpnStore.pendingAction"
         :canceling="vpnStore.cancelingConnect"
@@ -91,7 +97,15 @@ const handleOpenSettings = () => {
       />
 
       <main class="min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
-        <RouterView />
+        <div v-if="workbenchRoute" v-show="!isSettings" :hidden="isSettings" class="h-full">
+          <RouterView v-slot="{ Component }" :route="workbenchRoute">
+            <component
+              :is="Component"
+              v-bind="workbenchRoute.name === ROUTE_NAMES.workspace ? { active: !isSettings } : {}"
+            />
+          </RouterView>
+        </div>
+        <RouterView v-if="isSettings" />
       </main>
     </div>
 
@@ -113,22 +127,6 @@ const handleOpenSettings = () => {
       confirm-test-id="vpn-confirm-switch-btn"
       @confirm="vpnStore.confirmSwitchConnect()"
       @cancel="vpnStore.cancelSwitchConnect()"
-    />
-
-    <UpdateDialog
-      v-model:open="systemStore.updateDialogOpen"
-      :update-info="systemStore.updateInfo"
-      :phase="systemStore.updatePhase"
-      :progress="systemStore.updateProgress"
-      :opening="systemStore.isOpeningRelease"
-      :canceling="systemStore.isCancelingUpdate"
-      :vpn-active="vpnStore.state.status !== 'disconnected'"
-      @download-update="systemStore.downloadUpdate()"
-      @cancel-update="systemStore.cancelUpdate()"
-      @install-update="systemStore.installUpdate()"
-      @defer-install="systemStore.deferInstall()"
-      @open-release="(url) => systemStore.openReleasePage(url)"
-      @dismiss-version="(ver) => systemStore.dismissUpdate(ver)"
     />
 
     <NoticeToast />

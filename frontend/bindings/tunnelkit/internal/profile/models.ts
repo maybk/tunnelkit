@@ -9,8 +9,10 @@ import { Create as $Create } from "@wailsio/runtime";
  * AppSettings 表示桌面客户端应用级偏好设置。
  */
 export class AppSettings {
+    "revision"?: number;
     "theme": string;
     "autoCheckUpdate": boolean;
+    "skippedUpdateVersion"?: string;
 
     /** Creates a new AppSettings instance. */
     constructor($$source: Partial<AppSettings> = {}) {
@@ -202,6 +204,7 @@ export class Profile {
 export class SettingsPatch {
     "theme"?: string | null;
     "autoCheckUpdate"?: boolean | null;
+    "skippedUpdateVersion"?: string | null;
 
     /** Creates a new SettingsPatch instance. */
     constructor($$source: Partial<SettingsPatch> = {}) {

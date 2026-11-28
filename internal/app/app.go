@@ -23,15 +23,17 @@ import (
 )
 
 const (
-	ApplicationName     = "TunnelKit"
-	ApplicationID       = "com.tunnelkit.app"
-	EventVPNState       = "vpn:state"
-	EventUpdateProgress = "update:progress"
+	ApplicationName      = "TunnelKit"
+	ApplicationID        = "com.tunnelkit.app"
+	EventVPNState        = "vpn:state"
+	EventUpdateState     = "update:state"
+	EventSettingsChanged = "settings:changed"
 )
 
 func init() {
 	application.RegisterEvent[vpn.State](EventVPNState)
-	application.RegisterEvent[update.Progress](EventUpdateProgress)
+	application.RegisterEvent[update.State](EventUpdateState)
+	application.RegisterEvent[profile.AppSettings](EventSettingsChanged)
 }
 
 func loadVersion(assets fs.FS) (string, error) {
@@ -86,20 +88,68 @@ func Run(assets embed.FS) error {
 	var (
 		mainWindow application.Window
 		wailsApp   *application.App
+		updaterWin *updaterWindow
 	)
+	appCtx, cancelApp := context.WithCancel(context.Background())
 	tray := &trayController{}
-	updater := newUpdater(version, vpnService, func() *application.App {
-		return wailsApp
+	getApp := func() *application.App { return wailsApp }
+	initialSettings := profile.DefaultSettings()
+	if settings, settingsErr := profileStore.GetSettings(); settingsErr == nil {
+		initialSettings = settings
+	} else {
+		slog.Warn("读取应用设置失败，已使用默认设置启动应用", "error", settingsErr)
+	}
+
+	updater := newUpdater(version, vpnService, getApp, func() {
+		updaterWin.AllowClose()
 	})
-	systemAPI := api.NewSystemAPIWithUpdater(version, rootDir, updater)
+	updaterWin = newUpdaterWindow(getApp, profileStore, updater)
+	updateBridge := newUpdateStateBridge(
+		updater.State(),
+		initialSettings.SkippedUpdateVersion,
+		initialSettings.Revision,
+		func(state update.State) {
+			if app := getApp(); app != nil {
+				app.Event.Emit(EventUpdateState, state)
+			}
+		},
+		tray.refresh,
+	)
+	updater.SetStateListener(updateBridge.HandleState)
+	checkUpdateFromTray := func() {
+		go runTrayUpdateCheck(appCtx, updater.Check, updaterWin.Open, func(notice trayCheckNotice) {
+			updateBridge.ShowTrayNotice(notice, trayCheckNoticeDuration)
+		})
+	}
+	systemAPI := api.NewSystemAPI(version, rootDir)
+	updateAPI := api.NewUpdateAPI(updater, updaterWin.Open)
+	profileAPI := api.NewProfileAPI(profileStore, vpnService, tray.refresh, func(settings profile.AppSettings) {
+		updateBridge.SyncSkipped(settings.SkippedUpdateVersion, settings.Revision)
+		if app := getApp(); app != nil {
+			app.Event.Emit(EventSettingsChanged, settings)
+		}
+	})
 
 	quitter := &quitGuard{
-		stop: vpnService.Shutdown,
-		quit: func() { wailsApp.Quit() },
+		stop: func(ctx context.Context) error {
+			resume, err := updater.PrepareQuit(ctx)
+			if err != nil {
+				return fmt.Errorf("等待更新结束: %w", err)
+			}
+			if err := vpnService.Shutdown(ctx); err != nil {
+				resume()
+				return fmt.Errorf("清理 VPN: %w", err)
+			}
+			return nil
+		},
+		quit: func() {
+			updaterWin.AllowClose()
+			wailsApp.Quit()
+		},
 		onError: func(err error) {
-			slog.Error("退出前清理 VPN 失败", "error", err)
+			slog.Error("退出前清理失败", "error", err)
 			showMainWindow(mainWindow, icons.appIcon)
-			wailsApp.Dialog.Error().SetTitle("无法退出 TunnelKit").SetMessage("尚未确认隧道和辅助进程已完成清理。应用保持运行，请稍后重试退出，或查看连接日志。").AttachToWindow(mainWindow).Show()
+			wailsApp.Dialog.Error().SetTitle("无法退出 TunnelKit").SetMessage("应用尚未完成更新或 VPN 清理，请稍后重试退出。").AttachToWindow(mainWindow).Show()
 		},
 	}
 
@@ -109,9 +159,10 @@ func Run(assets embed.FS) error {
 		Icon:        icons.appIcon,
 		LogLevel:    slog.LevelWarn,
 		Services: []application.Service{
-			application.NewService(api.NewProfileAPI(profileStore, vpnService, tray.refresh)),
+			application.NewService(profileAPI),
 			application.NewService(api.NewVPNAPI(vpnService)),
 			application.NewService(systemAPI),
+			application.NewService(updateAPI),
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(frontendFS),
@@ -122,6 +173,9 @@ func Run(assets embed.FS) error {
 		},
 		ShouldQuit: quitter.shouldQuit,
 		OnShutdown: func() {
+			cancelApp()
+			updateBridge.Stop()
+			updaterWin.AllowClose()
 			updater.CleanupStaged()
 			if err := shutdownVPN(vpnService); err != nil {
 				slog.Error("关闭时保留未清理 VPN 会话", "error", err)
@@ -139,32 +193,19 @@ func Run(assets embed.FS) error {
 		Linux: linuxAppOptions(),
 	})
 
-	themePref := profile.DefaultSettings().Theme
-	if settings, settingsErr := profileStore.GetSettings(); settingsErr == nil {
-		themePref = settings.Theme
-	} else {
-		slog.Warn("读取应用设置失败，已使用默认主题启动窗口", "error", settingsErr)
-	}
-	mainWindow = createMainWindow(wailsApp, themePref)
-	tray.init(wailsApp, mainWindow, vpnService, profileStore, icons)
-
-	initialState := vpnService.State()
-	var (
-		listenerMu    sync.Mutex
-		lastStatus    = initialState.Status
-		lastProfileID = initialState.ProfileID
-	)
-	vpnService.SetListener(func(state vpn.State) {
-		listenerMu.Lock()
-		changed := state.Status != lastStatus || state.ProfileID != lastProfileID
-		if changed {
-			lastStatus = state.Status
-			lastProfileID = state.ProfileID
-		}
-		listenerMu.Unlock()
-		if changed {
-			tray.refresh()
-		}
+	mainWindow = createMainWindow(wailsApp, initialSettings.Theme)
+	tray.init(trayDeps{
+		app:             wailsApp,
+		mainWindow:      mainWindow,
+		vpnService:      vpnService,
+		profileStore:    profileStore,
+		icons:           icons,
+		getUpdateState:  updater.State,
+		getUpdateNotice: updateBridge.Notice,
+		checkUpdate:     checkUpdateFromTray,
+		openUpdater:     updaterWin.Open,
+	})
+	bindVPNListener(vpnService, tray.refresh, func(state vpn.State) {
 		wailsApp.Event.Emit(EventVPNState, state)
 	})
 
@@ -174,12 +215,37 @@ func Run(assets embed.FS) error {
 			profileStore.PrepareStorage()
 			vpnService.Recover(context.Background())
 		}()
+		startAutoUpdateCheck(appCtx, profileStore, updater)
 	})
 	wailsApp.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
 		showMainWindow(mainWindow, icons.appIcon)
 	})
 
 	return wailsApp.Run()
+}
+
+func bindVPNListener(vpnService *vpn.Service, refreshTray func(), emit func(vpn.State)) {
+	initialState := vpnService.State()
+	var (
+		mu            sync.Mutex
+		lastStatus    = initialState.Status
+		lastProfileID = initialState.ProfileID
+	)
+	vpnService.SetListener(func(state vpn.State) {
+		mu.Lock()
+		changed := state.Status != lastStatus || state.ProfileID != lastProfileID
+		if changed {
+			lastStatus = state.Status
+			lastProfileID = state.ProfileID
+		}
+		mu.Unlock()
+		if changed && refreshTray != nil {
+			refreshTray()
+		}
+		if emit != nil {
+			emit(state)
+		}
+	})
 }
 
 func linuxAppOptions() application.LinuxOptions {

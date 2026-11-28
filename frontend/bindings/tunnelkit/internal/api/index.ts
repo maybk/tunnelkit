@@ -3,15 +3,18 @@
 
 import * as ProfileAPI from "./profileapi.js";
 import * as SystemAPI from "./systemapi.js";
+import * as UpdateAPI from "./updateapi.js";
 import * as VPNAPI from "./vpnapi.js";
 export {
     ProfileAPI,
     SystemAPI,
+    UpdateAPI,
     VPNAPI
 };
 
 export {
     ParsedProfileText,
     SystemInfo,
-    UpdateInfo
+    UpdateInfo,
+    UpdateState
 } from "./models.js";

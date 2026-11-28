@@ -10,56 +10,59 @@ const AUTO_CHECK_UPDATE_REPLACE_KEY = 'setting:autoCheckUpdate'
 const THEME_REPLACE_KEY = 'setting:theme'
 
 const DEFAULT_SETTINGS: AppSettings = {
+  revision: 0,
   theme: DEFAULT_THEME_MODE,
   autoCheckUpdate: true,
+  skippedUpdateVersion: '',
 }
 
 export const useSettingsStore = defineStore('settings', () => {
   const appearanceStore = useAppearanceStore()
   const noticeStore = useNoticeStore()
 
-  const settings = ref<AppSettings>({
-    ...DEFAULT_SETTINGS,
-    theme: appearanceStore.theme,
-  })
+  let confirmedBaseline: AppSettings = { ...DEFAULT_SETTINGS, theme: appearanceStore.theme }
+  const settings = ref<AppSettings>(confirmedBaseline)
   const loaded = ref(false)
 
   let saveQueue: Promise<boolean> = Promise.resolve(true)
-  let confirmedBaseline: AppSettings | null = null
-  let mutationVersion = 0
+  let stopSettingsSub: (() => void) | null = null
   const pendingPatches: SettingsPatch[] = []
 
-  const applyProjected = (next: AppSettings) => {
-    settings.value = next
-    appearanceStore.setTheme(next.theme)
-  }
-
   const projectPending = () => {
-    if (!confirmedBaseline) return
-    const projected = pendingPatches.reduce<AppSettings>(
+    settings.value = pendingPatches.reduce<AppSettings>(
       (current, patch) => ({
+        revision: current.revision,
         theme: patch.theme ?? current.theme,
         autoCheckUpdate: patch.autoCheckUpdate ?? current.autoCheckUpdate,
+        skippedUpdateVersion: patch.skippedUpdateVersion ?? current.skippedUpdateVersion,
       }),
       confirmedBaseline,
     )
-    applyProjected(projected)
+    appearanceStore.setTheme(settings.value.theme)
+  }
+
+  const acceptSnapshot = (next: AppSettings) => {
+    if (loaded.value && next.revision <= confirmedBaseline.revision) return
+    confirmedBaseline = next
+    loaded.value = true
+  }
+
+  const applyRemoteSettings = (next: AppSettings) => {
+    acceptSnapshot(next)
+    projectPending()
+  }
+
+  const startWatching = () => {
+    stopSettingsSub ??= profileApi.subscribeSettings(applyRemoteSettings)
+  }
+
+  const stopWatching = () => {
+    stopSettingsSub?.()
+    stopSettingsSub = null
   }
 
   const loadSettings = async (): Promise<AppSettings> => {
-    const startVersion = mutationVersion
-    const next = await profileApi.getSettings()
-    loaded.value = true
-    // 加载期间若已有更新的用户保存操作，避免旧快照回写覆盖最新状态。
-    if (mutationVersion !== startVersion) {
-      return settings.value
-    }
-    if (pendingPatches.length > 0) {
-      confirmedBaseline = next
-      projectPending()
-    } else {
-      applyProjected(next)
-    }
+    applyRemoteSettings(await profileApi.getSettings())
     return settings.value
   }
 
@@ -70,26 +73,29 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   const saveSettings = (patch: SettingsPatch): Promise<boolean> => {
-    if (patch.theme === undefined && patch.autoCheckUpdate === undefined) {
+    if (
+      patch.theme === undefined &&
+      patch.autoCheckUpdate === undefined &&
+      patch.skippedUpdateVersion === undefined
+    ) {
       return Promise.resolve(true)
     }
-    mutationVersion += 1
     const replaceKey = resolveReplaceKey(patch)
-    if (pendingPatches.length === 0) {
-      confirmedBaseline = { ...settings.value }
-    }
     pendingPatches.push(patch)
     projectPending()
 
     const run = async (): Promise<boolean> => {
       try {
         const saved = await profileApi.saveSettings(patch)
-        confirmedBaseline = saved
-        loaded.value = true
+        acceptSnapshot(saved)
         const supersededAuto =
           patch.autoCheckUpdate !== undefined &&
           pendingPatches.some((item) => item !== patch && item.autoCheckUpdate !== undefined)
-        if (patch.autoCheckUpdate !== undefined && !supersededAuto) {
+        if (
+          patch.autoCheckUpdate !== undefined &&
+          !supersededAuto &&
+          confirmedBaseline.autoCheckUpdate === saved.autoCheckUpdate
+        ) {
           noticeStore.showSuccess(
             saved.autoCheckUpdate ? '已开启自动检查更新' : '已关闭自动检查更新',
             undefined,
@@ -104,9 +110,6 @@ export const useSettingsStore = defineStore('settings', () => {
         const idx = pendingPatches.indexOf(patch)
         if (idx >= 0) pendingPatches.splice(idx, 1)
         projectPending()
-        if (pendingPatches.length === 0) {
-          confirmedBaseline = null
-        }
       }
     }
 
@@ -119,5 +122,7 @@ export const useSettingsStore = defineStore('settings', () => {
     loaded,
     loadSettings,
     saveSettings,
+    startWatching,
+    stopWatching,
   }
 })

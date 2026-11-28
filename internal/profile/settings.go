@@ -14,18 +14,22 @@ import (
 const (
 	settingsSchemaVersion   = 1
 	maxSettingsDocumentSize = 256 << 10 // 256 KiB
+	maxSkippedVersionLen    = 32
 )
 
 // AppSettings 表示桌面客户端应用级偏好设置。
 type AppSettings struct {
-	Theme           string `json:"theme"`
-	AutoCheckUpdate bool   `json:"autoCheckUpdate"`
+	Revision             uint64 `json:"revision,omitempty,omitzero"`
+	Theme                string `json:"theme"`
+	AutoCheckUpdate      bool   `json:"autoCheckUpdate"`
+	SkippedUpdateVersion string `json:"skippedUpdateVersion,omitempty"`
 }
 
 // SettingsPatch 只包含调用方明确修改的应用设置字段。
 type SettingsPatch struct {
-	Theme           *string `json:"theme,omitempty"`
-	AutoCheckUpdate *bool   `json:"autoCheckUpdate,omitempty"`
+	Theme                *string `json:"theme,omitempty"`
+	AutoCheckUpdate      *bool   `json:"autoCheckUpdate,omitempty"`
+	SkippedUpdateVersion *string `json:"skippedUpdateVersion,omitempty"`
 }
 
 // DefaultSettings 返回默认应用设置。
@@ -44,6 +48,9 @@ func (p SettingsPatch) Apply(current AppSettings) AppSettings {
 	if p.AutoCheckUpdate != nil {
 		current.AutoCheckUpdate = *p.AutoCheckUpdate
 	}
+	if p.SkippedUpdateVersion != nil {
+		current.SkippedUpdateVersion = *p.SkippedUpdateVersion
+	}
 	return current
 }
 
@@ -51,7 +58,9 @@ func (p SettingsPatch) Apply(current AppSettings) AppSettings {
 func (s *Store) GetSettings() (AppSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.readSettingsLocked()
+	settings, err := s.readSettingsLocked()
+	settings.Revision = s.settingsRevision
+	return settings, err
 }
 
 // PatchSettings 在同一把锁内读取、合并、归一化并原子落盘应用设置。
@@ -67,6 +76,8 @@ func (s *Store) PatchSettings(patch SettingsPatch) (AppSettings, error) {
 	if err := s.writeSettingsLocked(saved); err != nil {
 		return AppSettings{}, err
 	}
+	s.settingsRevision++
+	saved.Revision = s.settingsRevision
 	return saved, nil
 }
 
@@ -95,6 +106,8 @@ func (s *Store) readSettingsLocked() (AppSettings, error) {
 }
 
 func (s *Store) writeSettingsLocked(settings AppSettings) error {
+	// 修订号仅用于同一应用进程内的窗口同步。
+	settings.Revision = 0
 	data, err := storage.MarshalDocument(settingsSchemaVersion, settings)
 	if err != nil {
 		return err
@@ -104,6 +117,7 @@ func (s *Store) writeSettingsLocked(settings AppSettings) error {
 
 func normalizeAppSettings(settings AppSettings) AppSettings {
 	settings.Theme = normalizeThemeMode(settings.Theme)
+	settings.SkippedUpdateVersion = normalizeSkippedUpdateVersion(settings.SkippedUpdateVersion)
 	return settings
 }
 
@@ -115,4 +129,27 @@ func normalizeThemeMode(raw string) string {
 	default:
 		return "system"
 	}
+}
+
+func normalizeSkippedUpdateVersion(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 1 && (trimmed[0] == 'v' || trimmed[0] == 'V') {
+		trimmed = trimmed[1:]
+	}
+	if trimmed == "" || len(trimmed) > maxSkippedVersionLen {
+		return ""
+	}
+	if trimmed[0] < '0' || trimmed[0] > '9' {
+		return ""
+	}
+	for i := range len(trimmed) {
+		ch := trimmed[i]
+		isDigit := ch >= '0' && ch <= '9'
+		isLetter := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+		isAllowedPunct := ch == '.' || ch == '-' || ch == '+'
+		if !isDigit && !isLetter && !isAllowedPunct {
+			return ""
+		}
+	}
+	return trimmed
 }

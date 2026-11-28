@@ -8,6 +8,7 @@ import {
   mapSystemInfoFromDto,
   mapUpdateInfoFromDto,
   mapUpdateProgressFromDto,
+  mapUpdateStateFromDto,
   mapVpnStateFromDto,
 } from '@/api/mappers'
 import * as fortivpnModels from '@bindings/tunnelkit/fortivpn/models.js'
@@ -146,16 +147,31 @@ describe('api mappers', () => {
     expect(sys.appVersion).toBe('0.3.2')
     expect(sys.dataDir).toBe('/Users/alice/.tunnelkit')
 
-    expect(mapSettingsFromDto({ theme: 'dark', autoCheckUpdate: false })).toEqual({
+    expect(
+      mapSettingsFromDto({
+        revision: 2,
+        theme: 'dark',
+        autoCheckUpdate: false,
+        skippedUpdateVersion: ' 1.2.0 ',
+      }),
+    ).toEqual({
+      revision: 2,
       theme: 'dark',
       autoCheckUpdate: false,
+      skippedUpdateVersion: '1.2.0',
     })
     expect(mapSettingsFromDto({ theme: 'invalid' })).toEqual({
+      revision: 0,
       theme: 'system',
       autoCheckUpdate: true,
+      skippedUpdateVersion: '',
     })
-    const patchDto = mapSettingsPatchToDto({ autoCheckUpdate: false })
+    const patchDto = mapSettingsPatchToDto({
+      autoCheckUpdate: false,
+      skippedUpdateVersion: '1.2.0',
+    })
     expect(patchDto.autoCheckUpdate).toBe(false)
+    expect(patchDto.skippedUpdateVersion).toBe('1.2.0')
     expect(patchDto.theme).toBeUndefined()
 
     const update = mapUpdateInfoFromDto({
@@ -178,5 +194,29 @@ describe('api mappers', () => {
     })
     expect(progress.stage).toBe('downloading')
     expect(progress.percent).toBe(45)
+
+    const updateState = mapUpdateStateFromDto({
+      revision: 3,
+      phase: 'ready' as never,
+      info: {
+        currentVersion: '1.1.5',
+        latestVersion: '1.2.0',
+        hasUpdate: true,
+        canSelfUpdate: true,
+      },
+      progress: {
+        stage: 'ready',
+        percent: 100,
+        downloadedBytes: 1024,
+        totalBytes: 1024,
+        message: '可以开始安装了',
+      },
+    })
+    expect(updateState).toMatchObject({
+      revision: 3,
+      phase: 'ready',
+      error: '',
+    })
+    expect(mapUpdateStateFromDto({ phase: 'unknown' as never }).phase).toBe('idle')
   })
 })

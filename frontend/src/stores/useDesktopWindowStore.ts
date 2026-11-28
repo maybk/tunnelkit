@@ -45,6 +45,13 @@ export const useDesktopWindowStore = defineStore('desktop-window', () => {
     }
   }
 
+  const syncPlatform = () => {
+    platform.value = desktopWindowApi.platform
+    stopRuntimeConfigListener ??= desktopWindowApi.subscribeReady(() => {
+      platform.value = desktopWindowApi.platform
+    })
+  }
+
   const startWatching = () => {
     bindWindowSubscriptions()
     stopRuntimeConfigListener ??= desktopWindowApi.subscribeReady(bindWindowSubscriptions)
@@ -70,6 +77,7 @@ export const useDesktopWindowStore = defineStore('desktop-window', () => {
     isFocused,
     isMaximised,
     isFullscreen,
+    syncPlatform,
     startWatching,
     stopWatching,
     minimise: () => runWindowAction(() => desktopWindowApi.minimise()),

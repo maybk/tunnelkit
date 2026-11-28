@@ -1,7 +1,9 @@
 import { DEFAULT_THEME_MODE, THEME_MODES } from '@/constants/appearance'
 import { DEFAULT_VPN_PORT } from '@/constants/profile'
-import { createInitialVpnState } from '@/domain/vpn'
+import { UPDATE_PHASES } from '@/constants/update'
 import { PROMPT_KINDS } from '@/constants/vpn'
+import { createInitialUpdateState } from '@/domain/update'
+import { createInitialVpnState } from '@/domain/vpn'
 import type { ThemeMode } from '@/types/appearance'
 import type { LogViewSnapshot } from '@/types/log'
 import type {
@@ -14,7 +16,8 @@ import type {
   RouteMode,
 } from '@/types/profile'
 import type { AppSettings, SettingsPatch } from '@/types/settings'
-import type { SystemInfo, UpdateInfo, UpdateProgress } from '@/types/system'
+import type { SystemInfo } from '@/types/system'
+import type { UpdateInfo, UpdatePhase, UpdateProgress, UpdateState } from '@/types/update'
 import type {
   ConnectionPhase,
   ConnectionStatus,
@@ -269,8 +272,10 @@ export function mapSettingsFromDto(
   dto: Partial<profileModels.AppSettings> | null | undefined,
 ): AppSettings {
   return {
+    revision: dto?.revision ?? 0,
     theme: normalizeThemeMode(dto?.theme),
     autoCheckUpdate: dto?.autoCheckUpdate ?? true,
+    skippedUpdateVersion: dto?.skippedUpdateVersion?.trim() ?? '',
   }
 }
 
@@ -278,6 +283,9 @@ export function mapSettingsPatchToDto(patch: SettingsPatch): profileModels.Setti
   const source: Partial<profileModels.SettingsPatch> = {}
   if (patch.theme !== undefined) source.theme = patch.theme
   if (patch.autoCheckUpdate !== undefined) source.autoCheckUpdate = patch.autoCheckUpdate
+  if (patch.skippedUpdateVersion !== undefined) {
+    source.skippedUpdateVersion = patch.skippedUpdateVersion
+  }
   return new profileModels.SettingsPatch(source)
 }
 
@@ -318,5 +326,27 @@ export function mapUpdateProgressFromDto(
     totalBytes: Number(dto?.totalBytes ?? 0),
     percent: Number(dto?.percent ?? 0),
     message: dto?.message ?? '',
+  }
+}
+
+const VALID_UPDATE_PHASES: ReadonlySet<string> = new Set(UPDATE_PHASES)
+
+function normalizeUpdatePhase(raw?: string): UpdatePhase {
+  if (raw && VALID_UPDATE_PHASES.has(raw)) {
+    return raw as UpdatePhase
+  }
+  return 'idle'
+}
+
+export function mapUpdateStateFromDto(
+  dto: Partial<updateModels.State> | null | undefined,
+): UpdateState {
+  if (!dto) return createInitialUpdateState()
+  return {
+    revision: Number(dto.revision ?? 0),
+    phase: normalizeUpdatePhase(dto.phase),
+    info: dto.info ? mapUpdateInfoFromDto(dto.info) : null,
+    progress: dto.progress ? mapUpdateProgressFromDto(dto.progress) : null,
+    error: dto.error?.trim() ?? '',
   }
 }

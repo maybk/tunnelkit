@@ -20,13 +20,24 @@ type ParsedProfileText struct {
 
 // ProfileAPI 暴露连接配置的增删改查及文本转换接口。
 type ProfileAPI struct {
-	store     *profile.Store
-	vpn       *vpn.Service
-	onChanged func()
+	store             *profile.Store
+	vpn               *vpn.Service
+	onChanged         func()
+	onSettingsChanged func(profile.AppSettings)
 }
 
-func NewProfileAPI(store *profile.Store, vpnService *vpn.Service, onChanged func()) *ProfileAPI {
-	return &ProfileAPI{store: store, vpn: vpnService, onChanged: onChanged}
+func NewProfileAPI(
+	store *profile.Store,
+	vpnService *vpn.Service,
+	onChanged func(),
+	onSettingsChanged func(profile.AppSettings),
+) *ProfileAPI {
+	return &ProfileAPI{
+		store:             store,
+		vpn:               vpnService,
+		onChanged:         onChanged,
+		onSettingsChanged: onSettingsChanged,
+	}
 }
 
 func (a *ProfileAPI) List() ([]profile.Profile, error) {
@@ -97,7 +108,11 @@ func (a *ProfileAPI) GetSettings() (profile.AppSettings, error) {
 
 // SaveSettings 合并并持久化部分应用级偏好设置。
 func (a *ProfileAPI) SaveSettings(patch profile.SettingsPatch) (profile.AppSettings, error) {
-	return a.store.PatchSettings(patch)
+	saved, err := a.store.PatchSettings(patch)
+	if err == nil && a.onSettingsChanged != nil {
+		a.onSettingsChanged(saved)
+	}
+	return saved, err
 }
 
 func (a *ProfileAPI) notify() {

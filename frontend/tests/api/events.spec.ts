@@ -3,7 +3,8 @@ import { nextTick } from 'vue'
 import { Call, Create, Events } from '@wailsio/runtime'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { EVENT_VPN_STATE, vpnApi } from '@/api/vpn'
-import { EVENT_UPDATE_PROGRESS, systemApi } from '@/api/system'
+import { EVENT_SETTINGS_CHANGED, profileApi } from '@/api/profile'
+import { EVENT_UPDATE_STATE, updateApi } from '@/api/update'
 import { useVpnStore } from '@/stores/useVpnStore'
 import { useProfilesStore } from '@/stores/useProfilesStore'
 import WorkspaceView from '@/views/WorkspaceView.vue'
@@ -123,15 +124,50 @@ describe('VPN state events', () => {
     }
   })
 
-  it('maps an already converted update event without changing the shared model', () => {
+  it('maps an already converted update state event identically to getState without mutating data', async () => {
     const listener = vi.fn()
-    const unsubscribe = systemApi.subscribeUpdateProgress(listener)
+    const unsubscribe = updateApi.subscribeState(listener)
     const callback = vi.mocked(Events.On).mock.lastCall![1]
-    const data = Create.Events[EVENT_UPDATE_PROGRESS]!({ stage: 'downloading', percent: 25 })
-    callback({ name: EVENT_UPDATE_PROGRESS, data })
-    expect(listener).toHaveBeenCalledWith(
-      expect.objectContaining({ stage: 'downloading', percent: 25 }),
-    )
+    const raw = {
+      revision: 4,
+      phase: 'downloading',
+      info: {
+        currentVersion: '1.1.5',
+        latestVersion: '1.2.0',
+        hasUpdate: true,
+        canSelfUpdate: true,
+      },
+      progress: { stage: 'downloading', percent: 25, downloadedBytes: 256, totalBytes: 1024 },
+    }
+    vi.mocked(Call.ByID).mockResolvedValueOnce(structuredClone(raw))
+    const queried = await updateApi.getState()
+    const data = Create.Events[EVENT_UPDATE_STATE]!(structuredClone(raw))
+    const snapshot = structuredClone(data)
+    callback({ name: EVENT_UPDATE_STATE, data })
+    expect(listener).toHaveBeenCalledWith(queried)
+    expect(data).toEqual(snapshot)
+    unsubscribe()
+  })
+
+  it('maps settings:changed events cleanly without mutating payload', () => {
+    const listener = vi.fn()
+    const unsubscribe = profileApi.subscribeSettings(listener)
+    const callback = vi.mocked(Events.On).mock.lastCall![1]
+    const data = Create.Events[EVENT_SETTINGS_CHANGED]!({
+      revision: 2,
+      theme: 'dark',
+      autoCheckUpdate: false,
+      skippedUpdateVersion: '1.2.0',
+    })
+    const snapshot = structuredClone(data)
+    callback({ name: EVENT_SETTINGS_CHANGED, data })
+    expect(listener).toHaveBeenCalledWith({
+      revision: 2,
+      theme: 'dark',
+      autoCheckUpdate: false,
+      skippedUpdateVersion: '1.2.0',
+    })
+    expect(data).toEqual(snapshot)
     unsubscribe()
   })
 })

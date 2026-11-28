@@ -15,10 +15,11 @@ var ErrNotFound = errors.New("未找到指定的连接配置")
 
 // Store 管理连接配置的增删改查及应用偏好设置持久化，密码交由 secretVault 加密保存。
 type Store struct {
-	path         string
-	settingsPath string
-	secrets      *secretVault
-	mu           sync.Mutex
+	path             string
+	settingsPath     string
+	settingsRevision uint64
+	secrets          *secretVault
+	mu               sync.Mutex
 }
 
 // NewStore 创建以 rootDir 为数据目录的配置仓库。

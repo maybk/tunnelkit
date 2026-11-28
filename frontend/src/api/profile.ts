@@ -1,6 +1,9 @@
 import type { ParsedProfileText, Profile, ProfileInput } from '@/types/profile'
 import type { AppSettings, SettingsPatch } from '@/types/settings'
+import { SettingsChanged as EVENT_SETTINGS_CHANGED } from '@bindings/events/index.js'
 import * as ProfileAPI from '@bindings/tunnelkit/internal/api/profileapi.js'
+import type * as profileModels from '@bindings/tunnelkit/internal/profile/models.js'
+import { Events } from '@wailsio/runtime'
 import {
   mapParsedProfileTextFromDto,
   mapProfileFromDto,
@@ -8,6 +11,8 @@ import {
   mapSettingsFromDto,
   mapSettingsPatchToDto,
 } from './mappers'
+
+export { EVENT_SETTINGS_CHANGED }
 
 export const profileApi = {
   async list(): Promise<Profile[]> {
@@ -46,5 +51,14 @@ export const profileApi = {
   async saveSettings(patch: SettingsPatch): Promise<AppSettings> {
     const saved = await ProfileAPI.SaveSettings(mapSettingsPatchToDto(patch))
     return mapSettingsFromDto(saved)
+  },
+
+  subscribeSettings(listener: (settings: AppSettings) => void): () => void {
+    return Events.On(
+      EVENT_SETTINGS_CHANGED,
+      (event: { data?: profileModels.AppSettings | null }) => {
+        listener(mapSettingsFromDto(event.data))
+      },
+    )
   },
 }

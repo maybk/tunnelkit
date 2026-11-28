@@ -40,8 +40,3 @@ export function isUpdateCancelledError(err: unknown): boolean {
     lower.includes('update cancelled')
   )
 }
-
-export function isUpdateStagedInvalidError(err: unknown): boolean {
-  const message = formatErrorMessage(err, '')
-  return message.includes('更新包尚未下载就绪') || message.includes('SHA-256 校验失败')
-}

@@ -12,7 +12,7 @@
 - `stores/`：面向 `src/stores/*` 状态流转与宿主 API 交互的测试。
 - `composables/`：草稿、双模转换、启动容错及断开反馈计时测试。
 - `components/`：基础组件契约、三端顶栏、弹窗、连接/断开反馈与二次认证交互测试。
-- `views/`：面向 `WorkspaceView` 的工作区集成测试。
+- `views/`：面向 `WorkspaceView`、`SettingsView` 与 `UpdaterView` 的视图集成测试。
 
 ## 开发规范
 

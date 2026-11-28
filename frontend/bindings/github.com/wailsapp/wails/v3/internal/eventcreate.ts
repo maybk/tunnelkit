@@ -8,6 +8,9 @@ import { Create as $Create } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as profile$0 from "../../../../../tunnelkit/internal/profile/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as update$0 from "../../../../../tunnelkit/internal/update/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -15,13 +18,15 @@ import * as vpn$0 from "../../../../../tunnelkit/internal/vpn/models.js";
 
 function configure() {
     Object.freeze(Object.assign($Create.Events, {
-        "update:progress": $$createType0,
-        "vpn:state": $$createType1,
+        "settings:changed": $$createType0,
+        "update:state": $$createType1,
+        "vpn:state": $$createType2,
     }));
 }
 
 // Private type creation functions
-const $$createType0 = update$0.Progress.createFrom;
-const $$createType1 = vpn$0.State.createFrom;
+const $$createType0 = profile$0.AppSettings.createFrom;
+const $$createType1 = update$0.State.createFrom;
+const $$createType2 = vpn$0.State.createFrom;
 
 configure();

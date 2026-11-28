@@ -68,8 +68,11 @@ func TestProfileAPICrudTextAndActiveProtection(t *testing.T) {
 	vpnSvc := vpn.NewService(rootDir, store, launcher)
 
 	var changedCount atomic.Int32
+	var settingsChanges []profile.AppSettings
 	profileAPI := NewProfileAPI(store, vpnSvc, func() {
 		changedCount.Add(1)
+	}, func(s profile.AppSettings) {
+		settingsChanges = append(settingsChanges, s)
 	})
 	vpnAPI := NewVPNAPI(vpnSvc)
 
@@ -190,9 +193,12 @@ func TestProfileAPICrudTextAndActiveProtection(t *testing.T) {
 	if updatedSettings.Theme != "dark" || updatedSettings.AutoCheckUpdate {
 		t.Fatalf("unexpected updated settings: %+v", updatedSettings)
 	}
+	if len(settingsChanges) != 1 || settingsChanges[0] != updatedSettings {
+		t.Fatalf("expected onSettingsChanged called with %+v, got %+v", updatedSettings, settingsChanges)
+	}
 }
 
-func TestSystemAPIInfoAndCheckUpdate(t *testing.T) {
+func TestSystemAPIAndUpdateAPI(t *testing.T) {
 	payload := []byte("fake-update-binary")
 	sumBytes := sha256.Sum256(payload)
 	sum := hex.EncodeToString(sumBytes[:])
@@ -218,9 +224,9 @@ func TestSystemAPIInfoAndCheckUpdate(t *testing.T) {
 	defer srv.Close()
 
 	var preHookCalled, restarted atomic.Bool
-	sysAPI := NewSystemAPIWithUpdater(
-		"0.1.0",
-		"/tmp/tunnelkit-test",
+	var openCount int
+	sysAPI := NewSystemAPI("0.1.0", "/tmp/tunnelkit-test")
+	updateAPI := NewUpdateAPI(
 		update.NewChecker(
 			"0.1.0",
 			update.WithHTTPClient(srv.Client()),
@@ -241,6 +247,9 @@ func TestSystemAPIInfoAndCheckUpdate(t *testing.T) {
 				}, nil
 			}),
 		),
+		func() {
+			openCount++
+		},
 	)
 	info := sysAPI.Info(context.Background())
 	if info.AppVersion != "0.1.0" {
@@ -252,26 +261,40 @@ func TestSystemAPIInfoAndCheckUpdate(t *testing.T) {
 	if info.DataDir != "/tmp/tunnelkit-test" {
 		t.Fatalf("DataDir = %q, want /tmp/tunnelkit-test", info.DataDir)
 	}
+	if initState := updateAPI.State(); initState.Phase != update.PhaseIdle {
+		t.Fatalf("initial State().Phase = %q, want idle", initState.Phase)
+	}
 
-	upd, err := sysAPI.CheckUpdate(context.Background())
+	updateAPI.OpenWindow()
+	if openCount != 1 {
+		t.Fatalf("OpenWindow count = %d, want 1", openCount)
+	}
+
+	upd, err := updateAPI.Check(context.Background())
 	if err != nil {
-		t.Fatalf("CheckUpdate failed: %v", err)
+		t.Fatalf("Check failed: %v", err)
 	}
 	if !upd.HasUpdate || upd.LatestVersion != "0.1.1" || !upd.CanSelfUpdate {
 		t.Fatalf("unexpected UpdateInfo: %+v", upd)
 	}
+	if st := updateAPI.State(); st.Phase != update.PhaseAvailable || st.Info == nil || st.Info.LatestVersion != "0.1.1" {
+		t.Fatalf("State after Check = %+v, want phase=available latest=0.1.1", st)
+	}
 
-	if err := sysAPI.DownloadUpdate(context.Background()); err != nil {
-		t.Fatalf("DownloadUpdate failed: %v", err)
+	if err := updateAPI.Download(context.Background()); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if st := updateAPI.State(); st.Phase != update.PhaseReady {
+		t.Fatalf("State after Download = %+v, want phase=ready", st)
 	}
 	if preHookCalled.Load() || restarted.Load() {
-		t.Fatalf("DownloadUpdate must not invoke preHook or restart before InstallUpdate")
+		t.Fatalf("Download must not invoke preHook or restart before Install")
 	}
-	if sysAPI.CancelUpdate() {
-		t.Fatal("CancelUpdate must return false after DownloadUpdate finishes")
+	if updateAPI.Cancel() {
+		t.Fatal("Cancel must return false after Download finishes")
 	}
-	if err := sysAPI.InstallUpdate(context.Background()); err != nil {
-		t.Fatalf("InstallUpdate failed: %v", err)
+	if err := updateAPI.Install(context.Background()); err != nil {
+		t.Fatalf("Install failed: %v", err)
 	}
 	if !preHookCalled.Load() || !restarted.Load() {
 		t.Fatalf("expected preHookCalled=true and restarted=true, got pre=%v restart=%v", preHookCalled.Load(), restarted.Load())

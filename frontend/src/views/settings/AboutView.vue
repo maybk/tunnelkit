@@ -8,29 +8,33 @@ import StatusDot from '@/components/common/StatusDot.vue'
 import SettingCard from '@/components/settings/SettingCard.vue'
 import { useCopyFeedback } from '@/composables/useCopyFeedback'
 import { GITHUB_REPO_LABEL, GITHUB_REPO_URL } from '@/constants/releases'
+import { getAboutUpdateActionLabel } from '@/presentation/update'
 import { useSystemStore } from '@/stores/useSystemStore'
+import { useUpdateStore } from '@/stores/useUpdateStore'
 
 const systemStore = useSystemStore()
+const updateStore = useUpdateStore()
 const { copiedKey, copy } = useCopyFeedback()
 
 const showUpToDate = computed(
-  () =>
-    !systemStore.isCheckingUpdate &&
-    systemStore.updateUpToDate &&
-    !systemStore.updateInfo?.hasUpdate,
+  () => !updateStore.isChecking && updateStore.upToDateFeedback && !updateStore.hasUpdate,
 )
 
 const checkState = computed(() => {
-  if (systemStore.isCheckingUpdate) return 'checking'
+  if (updateStore.isChecking) return 'checking'
   if (showUpToDate.value) return 'up-to-date'
   return 'idle'
 })
 
 const checkLabel = computed(() => {
-  if (systemStore.isCheckingUpdate) return '正在检查…'
+  if (updateStore.isChecking) return '正在检查…'
   if (showUpToDate.value) return '已是最新版本'
   return '检查更新'
 })
+
+const updateActionLabel = computed(() =>
+  getAboutUpdateActionLabel(updateStore.phase, updateStore.latestVersion),
+)
 
 const helperStatus = computed(() => {
   if (!systemStore.systemInfo) {
@@ -42,7 +46,7 @@ const helperStatus = computed(() => {
 })
 
 onUnmounted(() => {
-  systemStore.clearUpToDateFeedback()
+  updateStore.clearUpToDateFeedback()
 })
 </script>
 
@@ -63,7 +67,7 @@ onUnmounted(() => {
                 v{{ systemStore.appVersion }}
               </span>
               <StatusDot
-                v-if="systemStore.hasUpdate"
+                v-if="updateStore.hasUpdateBadge"
                 data-testid="settings-about-update-dot"
                 tone="brand"
                 size="sm"
@@ -94,18 +98,14 @@ onUnmounted(() => {
           </AppButton>
 
           <AppButton
-            v-if="systemStore.hasUpdate && systemStore.updateInfo"
+            v-if="updateStore.hasUpdate"
             type="button"
             size="sm"
             data-testid="about-show-update"
-            @click="systemStore.showUpdateDialog()"
+            @click="updateStore.openUpdater()"
           >
             <Sparkles class="size-3.5" aria-hidden="true" />
-            {{
-              systemStore.isUpdateReady
-                ? `安装 v${systemStore.updateInfo.latestVersion}`
-                : `新版本 v${systemStore.updateInfo.latestVersion}`
-            }}
+            {{ updateActionLabel }}
           </AppButton>
 
           <AppButton
@@ -116,19 +116,19 @@ onUnmounted(() => {
             data-testid="about-check-update"
             :data-state="checkState"
             aria-live="polite"
-            :disabled="systemStore.isCheckingUpdate || showUpToDate"
+            :disabled="updateStore.isChecking || showUpToDate"
             :class="
               showUpToDate
                 ? 'border-tone-success-border bg-tone-success-soft text-tone-success-fg disabled:opacity-100'
                 : ''
             "
-            @click="systemStore.checkUpdate({ silent: false, inline: true })"
+            @click="updateStore.check({ inline: true })"
           >
             <span class="inline-grid size-3.5 place-items-center" aria-hidden="true">
               <RefreshCw
                 class="[grid-area:1/1] size-3.5 transition-[opacity,transform,filter] duration-200 ease-[cubic-bezier(0.2,0,0,1)]"
                 :class="[
-                  systemStore.isCheckingUpdate ? 'motion-safe:animate-spin' : '',
+                  updateStore.isChecking ? 'motion-safe:animate-spin' : '',
                   showUpToDate
                     ? 'scale-[0.25] opacity-0 blur-[4px]'
                     : 'scale-100 opacity-100 blur-none',

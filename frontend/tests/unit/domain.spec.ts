@@ -7,6 +7,14 @@ import {
   toProfileInput,
 } from '@/domain/profile'
 import {
+  createInitialUpdateState,
+  isDownloadingUpdatePhase,
+  isLockedUpdatePhase,
+  isProgressUpdatePhase,
+  isSkippedUpdateVersion,
+  normalizeUpdateVersion,
+} from '@/domain/update'
+import {
   isActiveStatus,
   isProfileActive,
   isTransitionStatus,
@@ -70,5 +78,38 @@ describe('domain logic', () => {
     const exported = formatLogsForExport(lines)
     expect(exported).toContain('token=[REDACTED]')
     expect(exported).toContain('TLS handshake failed')
+  })
+
+  it('evaluates update phase predicates, version normalization, and skipped version matching', () => {
+    expect(createInitialUpdateState()).toEqual({
+      revision: 0,
+      phase: 'idle',
+      info: null,
+      progress: null,
+      error: '',
+    })
+
+    expect(isLockedUpdatePhase('downloading')).toBe(true)
+    expect(isLockedUpdatePhase('verifying')).toBe(true)
+    expect(isLockedUpdatePhase('installing')).toBe(true)
+    expect(isLockedUpdatePhase('ready')).toBe(false)
+    expect(isLockedUpdatePhase('available')).toBe(false)
+
+    expect(isDownloadingUpdatePhase('downloading')).toBe(true)
+    expect(isDownloadingUpdatePhase('verifying')).toBe(true)
+    expect(isDownloadingUpdatePhase('ready')).toBe(false)
+
+    expect(isProgressUpdatePhase('downloading')).toBe(true)
+    expect(isProgressUpdatePhase('verifying')).toBe(true)
+    expect(isProgressUpdatePhase('ready')).toBe(true)
+    expect(isProgressUpdatePhase('installing')).toBe(true)
+    expect(isProgressUpdatePhase('available')).toBe(false)
+    expect(isProgressUpdatePhase('checking')).toBe(false)
+    expect(isProgressUpdatePhase('upToDate')).toBe(false)
+
+    expect(normalizeUpdateVersion('  V1.2.0-RC.1  ')).toBe('1.2.0-rc.1')
+    expect(isSkippedUpdateVersion('available', '1.2.0', 'v1.2.0')).toBe(true)
+    expect(isSkippedUpdateVersion('available', '1.3.0', '1.2.0')).toBe(false)
+    expect(isSkippedUpdateVersion('ready', '1.2.0', '1.2.0')).toBe(false)
   })
 })

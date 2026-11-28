@@ -8,7 +8,7 @@
 - `validate.go`：配置字段归一化、IPv4 CIDR 补充路由校验、64 位十六进制证书指纹校验与表单、配置文本双向同步。
 - `store.go`：配置与设置存取入口、关联密码维护及启动期权限和旧密钥整理。
 - `persistence.go`：配置编解码、UTF-8 BOM 容错、旧格式兼容与私有原子写入。
-- `settings.go`：应用设置（主题模式、自动检查更新）的字段合并、归一化与 `settings.json` 原子持久化。
+- `settings.go`：应用设置（主题模式、自动检查更新、已忽略版本）的合并、归一化、`settings.json` 原子持久化及进程内单调修订号维护。
 - `secret.go`：连接密码经 `internal/credentials` 加密存取至 `secrets.json`，防止缺密钥混写。
 
 ## 开发规范

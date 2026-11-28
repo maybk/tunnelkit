@@ -9,6 +9,8 @@ declare module 'vue-router' {
     title?: string
     /** 设置分区下的页面，用于驱动整栏切换与顶栏层级面包屑。 */
     settings?: boolean
+    /** 窗口壳层类型；未指定时默认使用主工作台布局。 */
+    layout?: 'workbench' | 'updater'
   }
 }
 
@@ -16,6 +18,7 @@ export const ROUTE_NAMES = {
   workspace: 'workspace',
   profileCreate: 'profile-create',
   settings: 'settings',
+  updater: 'updater',
 } as const
 
 export interface SettingsNavItemConfig {
@@ -71,6 +74,12 @@ export const APP_ROUTES: RouteRecordRaw[] = [
         meta: { title: item.label },
       })),
     ],
+  },
+  {
+    path: '/updater',
+    name: ROUTE_NAMES.updater,
+    component: () => import('@/views/UpdaterView.vue'),
+    meta: { layout: 'updater' },
   },
   {
     path: '/:pathMatch(.*)*',

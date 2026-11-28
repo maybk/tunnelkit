@@ -17,6 +17,8 @@ import { useSystemStore } from '@/stores/useSystemStore'
 import { useVpnStore } from '@/stores/useVpnStore'
 import type { WorkspaceTab } from '@/types/profile'
 
+const props = defineProps<{ active?: boolean }>()
+
 const profilesStore = useProfilesStore()
 const vpnStore = useVpnStore()
 const systemStore = useSystemStore()
@@ -206,7 +208,10 @@ const isHelperMissing = computed(() =>
           value="logs"
           class="text-inherit flex min-h-0 flex-1 flex-col overflow-hidden px-6 pt-3 outline-none"
         >
-          <LogViewerPanel :profile-id="selectedProfile.id" :active="activeTabModel === 'logs'" />
+          <LogViewerPanel
+            :profile-id="selectedProfile.id"
+            :active="props.active !== false && activeTabModel === 'logs'"
+          />
         </TabsContent>
       </Tabs>
     </div>

@@ -5,6 +5,7 @@ import { useNoticeStore } from '@/stores/useNoticeStore'
 import { useProfilesStore } from '@/stores/useProfilesStore'
 import { useSettingsStore } from '@/stores/useSettingsStore'
 import { useSystemStore } from '@/stores/useSystemStore'
+import { useUpdateStore } from '@/stores/useUpdateStore'
 import { useVpnStore } from '@/stores/useVpnStore'
 
 export function useAppBootstrap() {
@@ -14,21 +15,21 @@ export function useAppBootstrap() {
   const settingsStore = useSettingsStore()
   const vpnStore = useVpnStore()
   const systemStore = useSystemStore()
+  const updateStore = useUpdateStore()
   const noticeStore = useNoticeStore()
-
-  let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
-  let disposed = false
 
   onMounted(async () => {
     desktopWin.startWatching()
     vpnStore.startWatching()
-    systemStore.startWatching()
+    settingsStore.startWatching()
+    updateStore.startWatching()
 
     const results = await Promise.allSettled([
       vpnStore.loadState(),
       systemStore.loadSystemInfo(),
       profilesStore.loadProfiles(),
       settingsStore.loadSettings(),
+      updateStore.loadState(),
     ])
     const stateResult = results[0]
     const profilesResult = results[2]
@@ -41,23 +42,12 @@ export function useAppBootstrap() {
     for (const result of results) {
       if (result.status === 'rejected') noticeStore.showError(result.reason, '初始化工作区失败')
     }
-
-    if (disposed || !settingsStore.settings.autoCheckUpdate) return
-    updateCheckTimer = setTimeout(() => {
-      if (settingsStore.settings.autoCheckUpdate) {
-        void systemStore.checkUpdate({ silent: true })
-      }
-    }, 1500)
   })
 
   onUnmounted(() => {
-    disposed = true
-    if (updateCheckTimer) {
-      clearTimeout(updateCheckTimer)
-      updateCheckTimer = null
-    }
     desktopWin.stopWatching()
     vpnStore.stopWatching()
-    systemStore.stopWatching()
+    settingsStore.stopWatching()
+    updateStore.stopWatching()
   })
 }

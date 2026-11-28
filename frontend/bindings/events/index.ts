@@ -9,9 +9,14 @@ import type {} from "../github.com/wailsapp/wails/v3/internal/eventdata.js";
 import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 
 /**
- * Name of the custom event "update:progress".
+ * Name of the custom event "settings:changed".
  */
-export const UpdateProgress = "update:progress";
+export const SettingsChanged = "settings:changed";
+
+/**
+ * Name of the custom event "update:state".
+ */
+export const UpdateState = "update:state";
 
 /**
  * Name of the custom event "vpn:state".

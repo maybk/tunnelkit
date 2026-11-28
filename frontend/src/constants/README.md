@@ -10,6 +10,7 @@
 - `vpn.ts`：连接状态与阶段文案。
 - `log.ts`：日志级别筛选器、轮询间隔与渲染行数上限。
 - `releases.ts`：GitHub Releases 地址与外链域名白名单。
+- `update.ts`：更新阶段枚举常量与内联已最新提示时长。
 - `storage.ts`：`localStorage` 持久化键名常量。
 
 ## 开发规范

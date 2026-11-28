@@ -92,6 +92,16 @@ export const UpdateInfo = update$0.Info;
  */
 export type UpdateInfo = update$0.Info;
 
+/**
+ * UpdateState 表示版本更新检查与自更新状态机快照。
+ */
+export const UpdateState = update$0.State;
+
+/**
+ * UpdateState 表示版本更新检查与自更新状态机快照。
+ */
+export type UpdateState = update$0.State;
+
 // Private type creation functions
 const $$createType0 = profile$0.Input.createFrom;
 const $$createType1 = fortivpn$0.Warning.createFrom;

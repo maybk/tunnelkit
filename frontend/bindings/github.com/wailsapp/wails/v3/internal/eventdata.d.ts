@@ -7,6 +7,9 @@ import type { Events } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import type * as profile$0 from "../../../../../tunnelkit/internal/profile/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import type * as update$0 from "../../../../../tunnelkit/internal/update/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -15,7 +18,8 @@ import type * as vpn$0 from "../../../../../tunnelkit/internal/vpn/models.js";
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
-            "update:progress": update$0.Progress;
+            "settings:changed": profile$0.AppSettings;
+            "update:state": update$0.State;
             "vpn:state": vpn$0.State;
         }
     }

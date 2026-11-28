@@ -7,6 +7,7 @@
 - `WorkspaceView.vue`：主工作台视图（节点连接状态主卡、特权辅助程序告警、状态/配置/日志三标签页切换与配置保存）。
 - `ProfileCreateView.vue`：新建 VPN 节点页面视图。
 - `SettingsView.vue`：设置分区容器，组合左侧设置导航栏与右侧子视图。
+- `UpdaterView.vue`：独立更新窗口页面视图，按更新阶段编排版本详情与下载安装进度子组件。
 - `settings/`：设置分区二级子视图（通用、外观、关于）。
 
 ## 开发规范

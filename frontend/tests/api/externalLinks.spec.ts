@@ -1,21 +1,33 @@
 import { Browser } from '@wailsio/runtime'
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { systemApi } from '@/api/system'
+import { updateApi } from '@/api/update'
 import { vpnApi } from '@/api/vpn'
 
 describe('external browser link boundaries', () => {
-  it('allows the official repository and release paths only for system links', async () => {
+  it('restricts repository links and release links to their own trusted GitHub URLs', async () => {
     vi.mocked(Browser.OpenURL).mockClear()
-    await systemApi.openExternalUrl('https://github.com/maybk/tunnelkit')
-    await systemApi.openExternalUrl('https://github.com/maybk/tunnelkit/releases/tag/v1.0.0')
+    await systemApi.openRepositoryUrl('https://github.com/maybk/tunnelkit')
+    await updateApi.openReleaseUrl('https://github.com/maybk/tunnelkit/releases/tag/v1.0.0')
+
     for (const url of [
+      'https://github.com/maybk/tunnelkit/releases/tag/v1.0.0',
+      'https://github.com/other/repo',
+      'https://user:pass@github.com/maybk/tunnelkit',
+    ]) {
+      await expect(systemApi.openRepositoryUrl(url)).rejects.toThrow()
+    }
+
+    for (const url of [
+      'https://github.com/maybk/tunnelkit',
       'https://github.com/maybk/tunnelkit/releases-evil',
       'https://user:pass@github.com/maybk/tunnelkit/releases',
       'https://github.com:8443/maybk/tunnelkit/releases',
       'https://github.com/other/repo',
     ]) {
-      await expect(systemApi.openExternalUrl(url)).rejects.toThrow()
+      await expect(updateApi.openReleaseUrl(url)).rejects.toThrow()
     }
+
     expect(Browser.OpenURL).toHaveBeenCalledTimes(2)
   })
 

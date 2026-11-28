@@ -29,6 +29,7 @@ router.beforeEach((to) => {
 })
 
 router.afterEach((to) => {
+  if (to.meta.layout === 'updater') return
   if (to.meta.settings) lastSettingsRoute = to.fullPath
   else lastMainRoute = to.fullPath
 })

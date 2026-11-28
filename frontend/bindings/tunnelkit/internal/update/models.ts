@@ -47,6 +47,26 @@ export class Info {
 }
 
 /**
+ * Phase 表示更新状态机当前所处阶段。
+ */
+export enum Phase {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    PhaseIdle = "idle",
+    PhaseChecking = "checking",
+    PhaseUpToDate = "upToDate",
+    PhaseFailed = "failed",
+    PhaseAvailable = "available",
+    PhaseDownloading = "downloading",
+    PhaseVerifying = "verifying",
+    PhaseReady = "ready",
+    PhaseInstalling = "installing",
+};
+
+/**
  * Progress 表示应用内自更新的实时阶段与进度。
  */
 export class Progress {
@@ -85,3 +105,48 @@ export class Progress {
         return new Progress($$parsedSource as Partial<Progress>);
     }
 }
+
+/**
+ * State 表示应用版本检查与自更新流程的单一真相源快照。
+ */
+export class State {
+    "revision": number;
+    "phase": Phase;
+    "info"?: Info | null;
+    "progress"?: Progress | null;
+    "error"?: string;
+
+    /** Creates a new State instance. */
+    constructor($$source: Partial<State> = {}) {
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("phase" in $$source)) {
+            this["phase"] = Phase.$zero;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new State instance from a string or object.
+     */
+    static createFrom($$source: any = {}): State {
+        const $$createField2_0 = $$createType1;
+        const $$createField3_0 = $$createType3;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("info" in $$parsedSource) {
+            $$parsedSource["info"] = $$createField2_0($$parsedSource["info"]);
+        }
+        if ("progress" in $$parsedSource) {
+            $$parsedSource["progress"] = $$createField3_0($$parsedSource["progress"]);
+        }
+        return new State($$parsedSource as Partial<State>);
+    }
+}
+
+// Private type creation functions
+const $$createType0 = Info.createFrom;
+const $$createType1 = $Create.Nullable($$createType0);
+const $$createType2 = Progress.createFrom;
+const $$createType3 = $Create.Nullable($$createType2);

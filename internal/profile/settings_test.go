@@ -3,6 +3,7 @@ package profile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -21,24 +22,33 @@ func TestStoreSettingsDefaultsAndPatchPersistence(t *testing.T) {
 		t.Fatalf("GetSettings() = %+v, want %+v", got, DefaultSettings())
 	}
 
-	dark := "dark"
-	saved, err := store.PatchSettings(SettingsPatch{Theme: &dark})
+	saved, err := store.PatchSettings(SettingsPatch{Theme: new("dark")})
 	if err != nil {
 		t.Fatalf("PatchSettings(theme) failed: %v", err)
 	}
-	if saved.Theme != "dark" || !saved.AutoCheckUpdate {
+	if saved.Revision != 1 || saved.Theme != "dark" || !saved.AutoCheckUpdate {
 		t.Fatalf("unexpected saved settings after theme patch: %+v", saved)
 	}
 
-	disabled := false
-	saved, err = store.PatchSettings(SettingsPatch{AutoCheckUpdate: &disabled})
+	saved, err = store.PatchSettings(SettingsPatch{AutoCheckUpdate: new(false)})
 	if err != nil {
 		t.Fatalf("PatchSettings(autoCheckUpdate) failed: %v", err)
 	}
-	if saved.Theme != "dark" || saved.AutoCheckUpdate {
+	if saved.Revision != 2 || saved.Theme != "dark" || saved.AutoCheckUpdate {
 		t.Fatalf("unexpected saved settings after autoCheckUpdate patch: %+v", saved)
 	}
 
+	if current, err := store.GetSettings(); err != nil || current != saved {
+		t.Fatalf("current settings = %+v, err = %v", current, err)
+	}
+	raw, err := os.ReadFile(storage.SettingsPath(rootDir))
+	if err != nil {
+		t.Fatalf("read persisted settings.json: %v", err)
+	}
+	if strings.Contains(string(raw), `"revision"`) {
+		t.Fatalf("settings.json must omit process-local revision, got:\n%s", raw)
+	}
+	saved.Revision = 0
 	reloaded, err := NewStore(rootDir).GetSettings()
 	if err != nil {
 		t.Fatalf("reloaded GetSettings failed: %v", err)
@@ -52,8 +62,7 @@ func TestStoreSettingsNormalizesInvalidThemeAndPreservesMissingFields(t *testing
 	rootDir := t.TempDir()
 	store := NewStore(rootDir)
 
-	unknown := "neon-pink"
-	saved, err := store.PatchSettings(SettingsPatch{Theme: &unknown})
+	saved, err := store.PatchSettings(SettingsPatch{Theme: new("neon-pink")})
 	if err != nil {
 		t.Fatalf("PatchSettings(invalid theme) failed: %v", err)
 	}
@@ -70,8 +79,30 @@ func TestStoreSettingsNormalizesInvalidThemeAndPreservesMissingFields(t *testing
 	if err != nil {
 		t.Fatalf("GetSettings on legacy partial JSON failed: %v", err)
 	}
-	if got.Theme != "light" || !got.AutoCheckUpdate {
-		t.Fatalf("GetSettings() = %+v, want Theme=light AutoCheckUpdate=true", got)
+	if got.Theme != "light" || !got.AutoCheckUpdate || got.SkippedUpdateVersion != "" {
+		t.Fatalf("GetSettings() = %+v, want Theme=light AutoCheckUpdate=true SkippedUpdateVersion=''", got)
+	}
+
+	// skippedUpdateVersion 应持久化并归一化；非法或超长值会被置空。
+	saved, err = store.PatchSettings(SettingsPatch{SkippedUpdateVersion: new("  v1.2.3-rc.1  ")})
+	if err != nil {
+		t.Fatalf("PatchSettings(skippedUpdateVersion) failed: %v", err)
+	}
+	if saved.SkippedUpdateVersion != "1.2.3-rc.1" {
+		t.Fatalf("SkippedUpdateVersion = %q, want 1.2.3-rc.1", saved.SkippedUpdateVersion)
+	}
+	if reloaded, err := NewStore(rootDir).GetSettings(); err != nil || reloaded.SkippedUpdateVersion != "1.2.3-rc.1" {
+		t.Fatalf("reloaded SkippedUpdateVersion = %+v, err=%v", reloaded, err)
+	}
+
+	for _, invalid := range []string{"../evil", "1.2.3 bad", "abc", strings.Repeat("1", 33), ""} {
+		gotInvalid, patchErr := store.PatchSettings(SettingsPatch{SkippedUpdateVersion: new(invalid)})
+		if patchErr != nil {
+			t.Fatalf("PatchSettings(invalid %q) failed: %v", invalid, patchErr)
+		}
+		if gotInvalid.SkippedUpdateVersion != "" {
+			t.Fatalf("invalid skippedUpdateVersion %q normalized to %q, want empty", invalid, gotInvalid.SkippedUpdateVersion)
+		}
 	}
 
 	// 损坏 JSON 应返回明确错误。
@@ -89,19 +120,15 @@ func TestStoreSettingsConcurrentPatchAndPrepareStorage(t *testing.T) {
 
 	modes := []string{"system", "light", "dark"}
 	var wg sync.WaitGroup
-	for i := range 12 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			mode := modes[idx%len(modes)]
-			auto := idx%2 == 0
+	for idx := range 12 {
+		wg.Go(func() {
 			if _, err := store.PatchSettings(SettingsPatch{
-				Theme:           &mode,
-				AutoCheckUpdate: &auto,
+				Theme:           new(modes[idx%len(modes)]),
+				AutoCheckUpdate: new(idx%2 == 0),
 			}); err != nil {
 				t.Errorf("concurrent PatchSettings(%d) failed: %v", idx, err)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 

@@ -12,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"tunnelkit/internal/profile"
+	"tunnelkit/internal/update"
 	"tunnelkit/internal/vpn"
 )
 
@@ -131,13 +132,28 @@ func (t *trayController) runLoop() {
 	}
 }
 
-func (t *trayController) init(
-	wailsApp *application.App,
-	mainWindow application.Window,
-	vpnService *vpn.Service,
-	profileStore *profile.Store,
-	icons iconSet,
-) {
+type trayDeps struct {
+	app             *application.App
+	mainWindow      application.Window
+	vpnService      *vpn.Service
+	profileStore    *profile.Store
+	icons           iconSet
+	getUpdateState  func() update.State
+	getUpdateNotice func() trayCheckNotice
+	checkUpdate     func()
+	openUpdater     func()
+}
+
+func (t *trayController) init(deps trayDeps) {
+	wailsApp := deps.app
+	mainWindow := deps.mainWindow
+	vpnService := deps.vpnService
+	profileStore := deps.profileStore
+	icons := deps.icons
+	getUpdateState := deps.getUpdateState
+	getUpdateNotice := deps.getUpdateNotice
+	checkUpdate := deps.checkUpdate
+	openUpdater := deps.openUpdater
 	tray := wailsApp.SystemTray.New()
 	if icon := icons.trayIconForPlatform(runtime.GOOS); icon.template {
 		tray.SetTemplateIcon(icon.icon)
@@ -165,7 +181,14 @@ func (t *trayController) init(
 		}()
 	}
 
-	applyMenu := func(state vpn.State, profiles []profile.Profile, selectedID string) {
+	applyMenu := func(
+		state vpn.State,
+		profiles []profile.Profile,
+		selectedID string,
+		updState update.State,
+		skippedVersion string,
+		updNotice trayCheckNotice,
+	) {
 		menu := wailsApp.NewMenu()
 		menu.Add("仪表板").OnClick(func(*application.Context) { showWindow() })
 		menu.AddSeparator()
@@ -208,34 +231,63 @@ func (t *trayController) init(
 		})
 
 		menu.AddSeparator()
+		updMenuItem := buildTrayUpdateMenuItem(updState, skippedVersion, updNotice)
+		updateItem := menu.Add(updMenuItem.label)
+		updateItem.SetEnabled(updMenuItem.enabled)
+		switch updMenuItem.action {
+		case trayActionCheck:
+			updateItem.OnClick(func(*application.Context) {
+				if checkUpdate != nil {
+					checkUpdate()
+				}
+			})
+		case trayActionOpen:
+			updateItem.OnClick(func(*application.Context) {
+				if openUpdater != nil {
+					openUpdater()
+				}
+			})
+		}
 		quitItem := menu.Add("退出")
 		quitItem.SetAccelerator("CmdOrCtrl+q")
 		quitItem.OnClick(func(*application.Context) { wailsApp.Quit() })
 		tray.SetMenu(menu)
 	}
 
-	loadSnapshot := func() (vpn.State, []profile.Profile, string) {
+	loadSnapshot := func() (vpn.State, []profile.Profile, string, update.State, string, trayCheckNotice) {
 		state := vpnService.State()
 		profiles, err := profileStore.List()
 		if err != nil {
 			slog.Warn("菜单栏读取连接配置失败", "error", err)
 		}
 		selectedID := t.syncSelectedProfileID(state, profiles)
-		return state, profiles, selectedID
+		var updState update.State
+		if getUpdateState != nil {
+			updState = getUpdateState()
+		}
+		skippedVersion := ""
+		if settings, err := profileStore.GetSettings(); err == nil {
+			skippedVersion = settings.SkippedUpdateVersion
+		}
+		updNotice := trayNoticeNone
+		if getUpdateNotice != nil {
+			updNotice = getUpdateNotice()
+		}
+		return state, profiles, selectedID, updState, skippedVersion, updNotice
 	}
 
 	t.mu.Lock()
 	t.rebuild = func() {
-		state, profiles, selectedID := loadSnapshot()
+		state, profiles, selectedID, updState, skippedVersion, updNotice := loadSnapshot()
 		application.InvokeAsync(func() {
-			applyMenu(state, profiles, selectedID)
+			applyMenu(state, profiles, selectedID, updState, skippedVersion, updNotice)
 		})
 	}
 	t.mu.Unlock()
 
 	// 事件循环尚未启动，首次构建需同步执行；待平台事件循环启动后再开放异步派发。
-	state, profiles, selectedID := loadSnapshot()
-	applyMenu(state, profiles, selectedID)
+	state, profiles, selectedID, updState, skippedVersion, updNotice := loadSnapshot()
+	applyMenu(state, profiles, selectedID, updState, skippedVersion, updNotice)
 
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		t.markReady()

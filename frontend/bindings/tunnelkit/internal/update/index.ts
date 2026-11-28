@@ -3,5 +3,7 @@
 
 export {
     Info,
-    Progress
+    Phase,
+    Progress,
+    State
 } from "./models.js";

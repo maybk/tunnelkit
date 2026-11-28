@@ -234,13 +234,13 @@ func TestCheckerApplyAndRestartHooksAndConcurrency(t *testing.T) {
 
 	// 验证并发互斥锁保护
 	checker.mu.Lock()
-	checker.updating = true
+	checker.updateDone = make(chan struct{})
 	checker.mu.Unlock()
 	if _, err := checker.Apply(context.Background(), nil); !errors.Is(err, ErrUpdateInProgress) {
 		t.Fatalf("expected ErrUpdateInProgress, got %v", err)
 	}
 	checker.mu.Lock()
-	checker.updating = false
+	checker.updateDone = nil
 	checker.mu.Unlock()
 
 	// 验证 preUpdateHook 返回错误时中止更新且不触发 updateFinishedHook

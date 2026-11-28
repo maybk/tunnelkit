@@ -1,11 +1,11 @@
 # 客户端路由 (`frontend/src/router`)
 
-管理桌面工作台与新建节点页面的声明式路由配置。
+管理工作区、新建节点、设置分区与独立更新窗口的声明式路由配置。
 
 ## 目录结构
 
-- `routes.ts`：路由名称常量、设置子导航项配置与路由表定义（`/workspace`、`/profiles/new` 与 `/settings/*`）。
-- `index.ts`：基于 `createWebHashHistory()` 的 Vue Router 实例及设置分区会话路由记忆。
+- `routes.ts`：路由名称常量、设置子导航项配置与路由表定义（`/workspace`、`/profiles/new`、`/settings/*` 与独立更新窗口 `/updater`）。
+- `index.ts`：基于 `createWebHashHistory()` 的 Vue Router 实例及设置分区会话路由记忆（排除独立更新窗口）。
 
 ## 开发规范
 

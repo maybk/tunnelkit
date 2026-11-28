@@ -155,6 +155,12 @@ func WithSelfUpdateCapable(capable bool) Option {
 	}
 }
 
+type inFlightCheck struct {
+	done chan struct{}
+	info Info
+	err  error
+}
+
 // Checker 负责向 GitHub Releases 查询最新正式版本、判断是否存在更新并驱动应用内自更新。
 type Checker struct {
 	version            string
@@ -172,10 +178,20 @@ type Checker struct {
 	selfUpdateCapable  bool
 
 	mu             sync.Mutex
-	updating       bool
+	revision       uint64
+	stateListener  StateFunc
+	inFlightCheck  *inFlightCheck
+	updateDone     chan struct{}
+	closing        bool
+	installing     bool
+	restarting     bool
 	downloadCancel context.CancelFunc
 	staged         *stagedUpdate
 	cachedInfo     *Info
+	activeInfo     *Info
+	lastProgress   *Progress
+	lastCheckErr   string
+	hasChecked     bool
 }
 
 func safeRedirectPolicy(req *http.Request, via []*http.Request) error {
@@ -227,49 +243,93 @@ func (c *Checker) safeHTTPClient(minTimeout time.Duration) *http.Client {
 	return &cloned
 }
 
-// Check 检查最新正式版本并与当前版本比较。
+// Check 检查最新正式版本并与当前版本比较；并发调用将复用同一次在途请求。
 func (c *Checker) Check(ctx context.Context) (Info, error) {
 	current := strings.TrimPrefix(strings.TrimSpace(c.version), "v")
 	if current == "" {
+		c.mu.Lock()
+		c.lastCheckErr = ErrEmptyCurrentVersion.Error()
+		snap, listener := c.commitStateLocked()
+		c.mu.Unlock()
+		dispatchState(snap, listener)
 		return Info{}, ErrEmptyCurrentVersion
 	}
+
+	c.mu.Lock()
+	if existing := c.inFlightCheck; existing != nil {
+		c.mu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.info, existing.err
+		case <-ctx.Done():
+			return Info{}, ctx.Err()
+		}
+	}
+	flight := &inFlightCheck{done: make(chan struct{})}
+	c.inFlightCheck = flight
+	c.lastCheckErr = ""
+	startSnap, startListener := c.commitStateLocked()
+	c.mu.Unlock()
+	dispatchState(startSnap, startListener)
 
 	urls := c.releaseURLs
 	if len(urls) == 0 {
 		urls = []string{defaultReleaseProxyAPIURL, defaultReleaseDirectAPIURL}
 	}
 
-	var lastErr error
+	var (
+		checkedInfo Info
+		checkErr    error
+	)
 	for _, endpoint := range urls {
 		if err := ctx.Err(); err != nil {
-			return Info{}, err
+			checkErr = err
+			break
 		}
 		info, err := c.fetchReleaseFrom(ctx, endpoint, current)
 		if err == nil {
-			var obsoleteTmpDir string
-			c.mu.Lock()
-			copied := info
-			c.cachedInfo = &copied
-			if !c.updating && c.staged != nil &&
-				(!info.HasUpdate ||
-					c.staged.info.LatestVersion != info.LatestVersion ||
-					c.staged.info.AssetName != info.AssetName ||
-					!strings.EqualFold(c.staged.expectedSHA, info.AssetSHA256)) {
-				obsoleteTmpDir = c.staged.tmpDir
-				c.staged = nil
-			}
-			c.mu.Unlock()
-			if obsoleteTmpDir != "" {
-				_ = os.RemoveAll(obsoleteTmpDir)
-			}
-			return info, nil
+			checkedInfo = info
+			checkErr = nil
+			break
 		}
-		lastErr = err
+		checkErr = err
 	}
-	if lastErr != nil {
-		return Info{}, lastErr
+	if checkErr == nil && checkedInfo.LatestVersion == "" {
+		checkErr = ErrCheckUpdateFailed
 	}
-	return Info{}, ErrCheckUpdateFailed
+
+	var obsoleteTmpDir string
+	c.mu.Lock()
+	if c.inFlightCheck == flight {
+		c.inFlightCheck = nil
+	}
+	if checkErr == nil {
+		copied := checkedInfo
+		c.cachedInfo = &copied
+		c.hasChecked = true
+		c.lastCheckErr = ""
+		if c.updateDone == nil && c.staged != nil && !c.stagedMatchesLocked(checkedInfo) {
+			obsoleteTmpDir = c.staged.tmpDir
+			c.staged = nil
+		}
+	} else if !errors.Is(checkErr, context.Canceled) {
+		c.lastCheckErr = checkErr.Error()
+	}
+	flight.info = checkedInfo
+	flight.err = checkErr
+	close(flight.done)
+	endSnap, endListener := c.commitStateLocked()
+	c.mu.Unlock()
+
+	if obsoleteTmpDir != "" {
+		_ = os.RemoveAll(obsoleteTmpDir)
+	}
+	dispatchState(endSnap, endListener)
+
+	if checkErr != nil {
+		return Info{}, checkErr
+	}
+	return checkedInfo, nil
 }
 
 type githubReleaseAsset struct {

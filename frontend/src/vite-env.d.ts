@@ -2,7 +2,6 @@
 
 declare module '*.vue' {
   import type { DefineComponent } from 'vue'
-  // oxlint-disable-next-line typescript/no-explicit-any
-  const component: DefineComponent<Record<string, any>, Record<string, any>, any>
+  const component: DefineComponent<Record<string, unknown>, Record<string, unknown>, unknown>
   export default component
 }

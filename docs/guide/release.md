@@ -6,7 +6,7 @@ TunnelKit 的 Rolling 预发布与正式版本发布已通过 GitHub Actions 自
 
 - [`ci.yml`](../../.github/workflows/ci.yml)：`main` 分支推送与 Pull Request 的三端质量与安全门禁，同时供发布工作流复用
 - [`release-assets.yml`](../../.github/workflows/release-assets.yml)：正式版与 Rolling 共用的跨平台打包流水线（macOS / Windows / Linux）
-- [`rolling.yml`](../../.github/workflows/rolling.yml)：每日定时（北京时间 `02:17`）检查 `main` 分支未发布增量提交并更新 `rolling` 预发布，同时支持手动按需触发
+- [`rolling.yml`](../../.github/workflows/rolling.yml)：每日定时或手动按需构建 `main` 分支 Rolling 预发布
 - [`release.yml`](../../.github/workflows/release.yml)：`v*` 版本标签触发的正式 GitHub Release 发布、过期 Rolling 清理与 `maybk/homebrew-tap` 同步触发
 - [`prepare_windows_wintun.ps1`](../../scripts/prepare_windows_wintun.ps1)：下载并按固定 SHA-256 校验官方 Wintun 驱动包（`amd64` / `arm64`）
 - [`smoke_windows_helper.ps1`](../../scripts/smoke_windows_helper.ps1)：静默安装与卸载 Windows 安装包，校验系统服务与本地 IPC 会话
@@ -14,7 +14,7 @@ TunnelKit 的 Rolling 预发布与正式版本发布已通过 GitHub Actions 自
 - [`verify_macos_bundle.sh`](../../scripts/verify_macos_bundle.sh)：校验 macOS `.app` 清单、架构切片与目标系统版本
 - [`extract_pending_version.sh`](../../scripts/extract_pending_version.sh)：读取并校验 `CHANGELOG.md` 顶部唯一的待发布版本
 - [`extract_release_notes.sh`](../../scripts/extract_release_notes.sh)：从 `CHANGELOG.md` 提取指定版本的更新内容
-- [`render_release_notes.sh`](../../scripts/render_release_notes.sh)：渲染正式版与 Rolling 预览版的 GitHub Release 说明与下载表
+- [`render_release_notes.sh`](../../scripts/render_release_notes.sh)：渲染正式版与 Rolling 预发布的 GitHub Release 说明与下载表
 - [`prepare_release.sh`](../../scripts/prepare_release.sh)：一键同步 `build/config.yml` 与 `CHANGELOG.md` 版本段落
 - [`build/config.yml`](../../build/config.yml)：应用版本号唯一权威来源（`info.version`）
 - [`CHANGELOG.md`](../../CHANGELOG.md)：正式版本与待发布版本更新记录
@@ -85,10 +85,7 @@ wails3 task linux:create:rpm
 普通 CI 同时作为 Rolling 和正式发布的自动质量门禁：
 
 - `ci.yml` 在 `main` push 和 Pull Request 上运行 Linux 全量门禁（前端、三端交叉 `go vet`、`golangci-lint` v2、`govulncheck`、竞态测试与契约检查）、macOS / Windows 原生 Go 竞态测试及跨 Job 产物回环校验；被 Release / Rolling 复用时自动跳过与打包阶段重复的跨端测试，全程仅使用 `contents: read` 权限。
-- `release-assets.yml` 按平台与架构拆分为 7 个并行 Job，统一校验 `tunnelkit-helper --version` 与目标版本一致：
-  - macOS（`macos-latest`）：并行构建 `arm64` / `amd64` / `universal` DMG，并在 `arm64` 上运行静态分析、竞态测试与已安装特权辅助程序冒烟测试。
-  - Windows（`windows-latest` / `windows-11-arm`）：构建 `amd64` / `arm64` 便携包与 NSIS 安装器，运行测试套件（`amd64` 启用 `-race`）与安装器及服务冒烟测试。
-  - Linux（`ubuntu-24.04` / `ubuntu-24.04-arm`）：构建 `amd64` / `arm64` 压缩包、`.deb` 与 `.rpm`，校验依赖与文件列表，并运行竞态测试、`.deb` 安装冒烟测试及 `xvfb` 无头 GUI 冒烟测试。
+- `release-assets.yml` 拆分为 6 个并行 Job：macOS 使用 2 个 `macos-latest` Job，分别负责 `arm64` 构建与原生分析、竞态测试及特权辅助程序冒烟校验，以及 `amd64` / `universal` 共享构建打包；Windows `amd64` 与 `arm64` 分别在 `windows-latest` 与 `windows-11-arm` 原生构建并执行测试与安装器冒烟校验；Linux `amd64` 与 `arm64` 分别在 `ubuntu-24.04` 与 `ubuntu-24.04-arm` 原生构建、执行竞态测试并通过 `xvfb` 验证应用启动。
 - `rolling.yml` 每日 `02:17`（UTC+8）定时运行，也支持在 `main` 分支手动触发（可选 `force` 强制重打）。工作流锚定 `origin/main` 最新提交并复用已通过的 push CI（无记录时先运行 `ci.yml`），基于 `CHANGELOG.md` 顶部的 `## [x.y.z] - 未发布` 将内嵌版本构建为 `<version>-pre` 并发布至 `v<version>-pre`（资产命名为 `tunnelkit-<version>-rolling-<12位SHA>-<platform>`）。若目标提交已打正式标签、待发布段落为空或完整预发布已存在则跳过；若预发布残缺则自动重建修复。
 - `release.yml` 仅由 `vMAJOR.MINOR.PATCH` 标签触发（排除 `*-*` 预发布标签），要求标签版本与 `build/config.yml` 及带日期的 `CHANGELOG.md` 版本段落一致，且标签提交已包含在 `main` 分支中。
 - 自动发布产物固定为 13 个平台安装包加 1 个 `SHA256SUMS.txt`（共 14 个文件）：

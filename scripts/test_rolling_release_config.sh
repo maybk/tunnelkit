@@ -124,8 +124,7 @@ for required in \
   'ref: ${{ inputs.source_sha }}' \
   'retention-days: ${{ inputs.retention_days }}' \
   'wails3 task darwin:package:arm64' \
-  'wails3 task darwin:package:amd64' \
-  'wails3 task darwin:package:universal' \
+  'wails3 task darwin:package:amd64-universal' \
   'wails3 task windows:build:amd64' \
   'wails3 task windows:build:arm64' \
   'wails3 task windows:generate:nsis:installer ARCH=amd64' \
@@ -135,8 +134,10 @@ for required in \
   'wails3 task linux:generate:rpm ARCH=amd64' \
   'wails3 task linux:generate:rpm ARCH=arm64' \
   'name: release-macos-arm64' \
-  'name: release-macos-amd64' \
-  'name: release-macos-universal' \
+  'name: release-macos-amd64-universal' \
+  'dist/tunnelkit-*-macos-arm64.dmg' \
+  'dist/tunnelkit-*-macos-amd64.dmg' \
+  'dist/tunnelkit-*-macos-universal.dmg' \
   'name: release-windows-amd64' \
   'name: release-windows-arm64' \
   'name: release-linux-amd64' \

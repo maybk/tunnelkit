@@ -149,7 +149,7 @@ if [ ! -f "$macos_verify_script" ] ||
   ! grep -Fq '[ "$actual_arch_set" != "$expected_arch_set" ]' "$macos_verify_script" ||
   ! grep -Fq 'vtool -arch' "$macos_verify_script" ||
   [ "$(grep -Fc 'bash scripts/verify_macos_bundle.sh' "$release_assets_workflow")" -ne 3 ]; then
-  echo "scripts/verify_macos_bundle.sh must verify Info.plist, exact Mach-O architecture set, and binary target version via vtool in all 3 macOS release jobs" >&2
+  echo "scripts/verify_macos_bundle.sh must verify Info.plist, exact Mach-O architecture set, and binary target version via vtool for all 3 macOS bundles" >&2
   exit 1
 fi
 bash -n "$macos_verify_script"
@@ -641,11 +641,16 @@ if grep -Fq 'pnpm --dir frontend install' "$release_assets_workflow" ||
   exit 1
 fi
 
-macos_arm64_job="$(awk '/^  macos-arm64:/,/^  macos-amd64:/' "$release_assets_workflow")"
+if [ "$(grep -Ec '^[[:space:]]*runs-on:[[:space:]]*macos-' "$release_assets_workflow")" -ne 2 ]; then
+  echo "release-assets.yml must run macOS DMG builds across two macos-latest jobs (arm64 and amd64+universal)"
+  exit 1
+fi
+
+macos_arm64_job="$(awk '/^  macos-arm64:/,/^  macos-amd64-universal:/' "$release_assets_workflow")"
 macos_arm64_build_line="$(grep -nF 'Build and verify macOS arm64 bundle and DMG' <<<"$macos_arm64_job" | cut -d: -f1)"
 macos_arm64_test_line="$(grep -nF 'Run native macOS arm64 analysis and test suite' <<<"$macos_arm64_job" | cut -d: -f1)"
 if [ -z "$macos_arm64_build_line" ] || [ -z "$macos_arm64_test_line" ] || [ "$macos_arm64_build_line" -ge "$macos_arm64_test_line" ]; then
-  echo "macos-arm64 must build frontend/dist and bundle before running go vet / go test"
+  echo "macos-arm64 must build frontend/dist and arm64 bundle before running go vet / go test"
   exit 1
 fi
 

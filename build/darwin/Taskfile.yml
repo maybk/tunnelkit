@@ -180,6 +180,28 @@ tasks:
     cmds:
       - task: create:app:bundle
 
+  package:amd64-universal:
+    summary: Packages macOS Intel (amd64) and universal `.app` bundles from one shared build
+    deps:
+      - task: build
+        vars:
+          ARCH: amd64
+          OUTPUT: "{{.BIN_DIR}}/{{.APP_NAME}}-amd64"
+          HELPER_OUTPUT: "{{.BIN_DIR}}/{{.APP_NAME}}-helper-amd64"
+      - task: build
+        vars:
+          ARCH: arm64
+          OUTPUT: "{{.BIN_DIR}}/{{.APP_NAME}}-arm64"
+          HELPER_OUTPUT: "{{.BIN_DIR}}/{{.APP_NAME}}-helper-arm64"
+    cmds:
+      - task: create:app:bundle
+        vars:
+          BUNDLE_NAME: "{{.APP_NAME}}-darwin-amd64.app"
+          APP_BINARY: "{{.BIN_DIR}}/{{.APP_NAME}}-amd64"
+          HELPER_BINARY: "{{.BIN_DIR}}/{{.APP_NAME}}-helper-amd64"
+      - task: '{{if eq OS "darwin"}}build:universal:lipo:native{{else}}build:universal:lipo:go{{end}}'
+      - task: create:app:bundle
+
   create:app:bundle:
     summary: Creates an `.app` bundle
     vars:

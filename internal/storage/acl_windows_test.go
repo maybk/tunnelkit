@@ -129,3 +129,41 @@ func TestWindowsProtectedDACLAndBroadPermissionDetection(t *testing.T) {
 		t.Fatal("expected re-saved private file ACL to be tightened back to trusted SIDs only")
 	}
 }
+
+func TestWindowsRestrictPrivateDirInheritanceAndIdempotency(t *testing.T) {
+	base := t.TempDir()
+	privateDir := filepath.Join(base, "vault")
+	if err := EnsurePrivateDir(privateDir); err != nil {
+		t.Fatalf("EnsurePrivateDir failed: %v", err)
+	}
+
+	h, err := openRegularDirHandleNoFollow(privateDir, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL)
+	if err != nil {
+		t.Fatalf("openRegularDirHandleNoFollow: %v", err)
+	}
+	supportsACL := volumeSupportsPersistentACLs(h)
+	trusted, trustedErr := trustedPrivateSIDs()
+	isProtected := supportsACL && trustedErr == nil && isPrivateProtectedDir(h, trusted)
+	_ = windows.CloseHandle(h)
+	if !supportsACL {
+		t.Skip("temporary volume does not support persistent NTFS ACLs")
+	}
+	if !isProtected {
+		t.Fatal("expected EnsurePrivateDir to set protected inheritable DACL")
+	}
+
+	// 新建子文件应直接继承目录 Protected DACL，无宽权限暴露窗口。
+	child := filepath.Join(privateDir, "secret.key")
+	if err := os.WriteFile(child, []byte("secret\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile child: %v", err)
+	}
+	if HasBroadPermissions(child) {
+		t.Fatal("child file created inside private dir must inherit restricted ACL immediately")
+	}
+	if err := RestrictPrivateDir(privateDir); err != nil {
+		t.Fatalf("idempotent RestrictPrivateDir failed: %v", err)
+	}
+	if err := RestrictPrivateDir(child); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("RestrictPrivateDir(file) = %v, want os.ErrInvalid", err)
+	}
+}

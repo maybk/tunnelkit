@@ -157,7 +157,7 @@ func (s *sessionState) writeEvents(w *eventWriter) {
 			}
 			if w.failed {
 				s.mu.Unlock()
-				s.ClearClient(w.client)
+				// 仅关闭连接以唤醒 handleClient 读循环退出，由 handleClient.defer 统一解绑并武装孤儿回收定时器。
 				_ = w.client.Close()
 				return
 			}
@@ -185,7 +185,7 @@ func (s *sessionState) writeEvents(w *eventWriter) {
 					s.appendLogBacklogLocked(frame.logLine)
 					s.mu.Unlock()
 				}
-				s.ClearClient(w.client)
+				// 仅关闭连接以唤醒 handleClient 读循环退出，由 handleClient.defer 统一解绑并武装孤儿回收定时器。
 				_ = w.client.Close()
 				return
 			}

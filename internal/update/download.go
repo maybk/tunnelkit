@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -26,9 +27,27 @@ func verifyFileSHA256(filePath, expectedSum string) error {
 		return err
 	}
 	if subtle.ConstantTimeCompare([]byte(strings.ToLower(actualSum)), []byte(strings.ToLower(expectedSum))) != 1 {
+		slog.Warn("更新安装包 SHA-256 校验失败",
+			"expected", strings.ToLower(expectedSum),
+			"actual", strings.ToLower(actualSum),
+		)
 		return ErrChecksumMismatch
 	}
 	return nil
+}
+
+func (c *Checker) candidateDownloadURLs(directURL string) []string {
+	prefix := strings.TrimSpace(c.proxyPrefix)
+	if prefix == "" {
+		return []string{directURL}
+	}
+	if prefix == defaultProxyPrefix && !strings.HasPrefix(directURL, "https://github.com/") {
+		return []string{directURL}
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	return []string{prefix + directURL, directURL}
 }
 
 func (c *Checker) downloadAndVerify(
@@ -41,24 +60,27 @@ func (c *Checker) downloadAndVerify(
 	urls := c.candidateDownloadURLs(info.AssetURL)
 	var lastErr error
 	var checksumErr error
-	for _, endpoint := range urls {
+	for idx, endpoint := range urls {
 		if err := parentCtx.Err(); err != nil {
 			return 0, err
 		}
 		downloaded, err := c.downloadFromEndpoint(parentCtx, endpoint, info, expectedSum, destPath, report)
 		if err == nil {
+			slog.Info("更新安装包校验通过", "attempt", idx+1, "total_sources", len(urls), "direct", endpoint == info.AssetURL)
 			return downloaded, nil
 		}
 		if errors.Is(err, context.Canceled) {
 			_ = os.Remove(destPath)
+			slog.Info("已取消更新安装包下载", "attempt", idx+1, "direct", endpoint == info.AssetURL)
 			return 0, err
 		}
+		slog.Warn("下载更新安装包失败", "attempt", idx+1, "total_sources", len(urls), "direct", endpoint == info.AssetURL, "error", err)
 		if errors.Is(err, ErrChecksumMismatch) {
 			_ = os.Remove(destPath)
-			checksumErr = err
-			// 仅当官方源校验失败时立即中止；若加速源内容不匹配，自动回退至官方源重试。
+			checksumErr = ErrChecksumMismatch
+			// 仅当官方直连源校验失败时立即中止；若加速镜像内容不匹配，自动回退至官方直连源重试。
 			if endpoint == info.AssetURL {
-				return 0, err
+				return 0, ErrChecksumMismatch
 			}
 			lastErr = err
 			continue
@@ -90,7 +112,7 @@ func (c *Checker) downloadFromEndpoint(
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, ErrDownloadUpdate
+		return 0, fmt.Errorf("%w: build request: %w", ErrDownloadUpdate, err)
 	}
 	req.Header.Set("User-Agent", fmt.Sprintf("TunnelKit/%s", info.CurrentVersion))
 
@@ -99,12 +121,12 @@ func (c *Checker) downloadFromEndpoint(
 		if parentCtx.Err() != nil {
 			return 0, parentCtx.Err()
 		}
-		return 0, ErrDownloadUpdate
+		return 0, fmt.Errorf("%w: http request: %w", ErrDownloadUpdate, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, ErrDownloadUpdate
+		return 0, fmt.Errorf("%w: unexpected HTTP status %d", ErrDownloadUpdate, resp.StatusCode)
 	}
 
 	totalBytes := resp.ContentLength
@@ -112,15 +134,18 @@ func (c *Checker) downloadFromEndpoint(
 		totalBytes = info.AssetSize
 	}
 	if totalBytes > maxUpdateArchiveBytes {
-		return 0, ErrDownloadUpdate
+		return 0, fmt.Errorf("%w: archive size %d exceeds limit", ErrDownloadUpdate, totalBytes)
 	}
 
 	outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
-		return 0, ErrDownloadUpdate
+		return 0, fmt.Errorf("%w: open temp file: %w", ErrDownloadUpdate, err)
 	}
+	outFileClosed := false
 	defer func() {
-		_ = outFile.Close()
+		if !outFileClosed {
+			_ = outFile.Close()
+		}
 	}()
 
 	report(Progress{
@@ -145,10 +170,10 @@ func (c *Checker) downloadFromEndpoint(
 		if n > 0 {
 			downloaded += int64(n)
 			if downloaded > maxUpdateArchiveBytes {
-				return 0, ErrDownloadUpdate
+				return 0, fmt.Errorf("%w: downloaded bytes exceed limit", ErrDownloadUpdate)
 			}
 			if _, wErr := writer.Write(buf[:n]); wErr != nil {
-				return 0, ErrDownloadUpdate
+				return 0, fmt.Errorf("%w: write archive: %w", ErrDownloadUpdate, wErr)
 			}
 			pct := 0
 			if totalBytes > 0 {
@@ -174,12 +199,16 @@ func (c *Checker) downloadFromEndpoint(
 			if parentCtx.Err() != nil {
 				return 0, parentCtx.Err()
 			}
-			return 0, ErrDownloadUpdate
+			return 0, fmt.Errorf("%w: read body: %w", ErrDownloadUpdate, readErr)
 		}
 	}
 
+	if err := outFile.Sync(); err != nil {
+		return 0, fmt.Errorf("%w: sync archive: %w", ErrDownloadUpdate, err)
+	}
+	outFileClosed = true
 	if err := outFile.Close(); err != nil {
-		return 0, ErrDownloadUpdate
+		return 0, fmt.Errorf("%w: close archive: %w", ErrDownloadUpdate, err)
 	}
 
 	finalTotal := max(totalBytes, downloaded)
@@ -194,7 +223,7 @@ func (c *Checker) downloadFromEndpoint(
 	actualSum := hex.EncodeToString(hasher.Sum(nil))
 	if subtle.ConstantTimeCompare([]byte(strings.ToLower(actualSum)), []byte(strings.ToLower(expectedSum))) != 1 {
 		_ = os.Remove(destPath)
-		return 0, ErrChecksumMismatch
+		return 0, fmt.Errorf("%w: expected %s got %s", ErrChecksumMismatch, strings.ToLower(expectedSum), strings.ToLower(actualSum))
 	}
 	return downloaded, nil
 }

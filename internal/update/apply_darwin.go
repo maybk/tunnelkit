@@ -31,7 +31,7 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 
 	mountDir, err := os.MkdirTemp("", "tunnelkit-dmg-mount-*")
 	if err != nil {
-		return nil, fmt.Errorf("创建 DMG 挂载目录失败: %w", err)
+		return nil, fmt.Errorf("创建更新镜像挂载目录失败: %w", err)
 	}
 	defer func() {
 		_ = os.RemoveAll(mountDir)
@@ -72,7 +72,7 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 
 func startMacRelaunch(oldPID int, bundlePath string) error {
 	if oldPID <= 1 {
-		return fmt.Errorf("当前进程 PID 无效: %d", oldPID)
+		return errors.New("当前应用进程状态异常")
 	}
 	if strings.TrimSpace(bundlePath) == "" {
 		return errors.New("应用包路径不能为空")
@@ -177,38 +177,45 @@ func needsMacElevation(dstAppPath string) bool {
 }
 
 func swapMacAppBundles(stageAppPath, dstAppPath, backupPath string) error {
-	_ = os.RemoveAll(backupPath)
-
-	swapErr := unix.RenamexNp(stageAppPath, dstAppPath, unix.RENAME_SWAP)
-	if swapErr == nil {
-		return nil
-	}
-	if isMacPermissionError(swapErr) {
-		return fmt.Errorf("替换应用包权限不足: %w", os.ErrPermission)
-	}
-	if !shouldFallbackFromAtomicSwap(swapErr) {
-		return fmt.Errorf("替换应用包失败: %w", swapErr)
+	if _, err := os.Lstat(dstAppPath); err == nil {
+		swapErr := unix.RenamexNp(stageAppPath, dstAppPath, unix.RENAME_SWAP)
+		if swapErr == nil {
+			_ = os.RemoveAll(backupPath)
+			return nil
+		}
+		if isMacPermissionError(swapErr) {
+			return fmt.Errorf("替换应用包权限不足: %w", os.ErrPermission)
+		}
+		if !shouldFallbackFromAtomicSwap(swapErr) {
+			return fmt.Errorf("替换应用包失败: %w", swapErr)
+		}
 	}
 
 	return swapMacAppBundlesFallback(stageAppPath, dstAppPath, backupPath)
 }
 
 func swapMacAppBundlesFallback(stageAppPath, dstAppPath, backupPath string) error {
-	_ = os.RemoveAll(backupPath)
-
-	hadExisting := false
+	hasBackup := false
 	if _, err := os.Lstat(dstAppPath); err == nil {
+		_ = os.RemoveAll(backupPath)
 		if err := os.Rename(dstAppPath, backupPath); err != nil {
+			if isMacPermissionError(err) {
+				return fmt.Errorf("备份原应用包权限不足: %w", os.ErrPermission)
+			}
 			return fmt.Errorf("备份原应用包失败: %w", err)
 		}
-		hadExisting = true
-	} else if !errors.Is(err, os.ErrNotExist) {
+		hasBackup = true
+	} else if errors.Is(err, os.ErrNotExist) {
+		if _, bakErr := os.Lstat(backupPath); bakErr == nil {
+			hasBackup = true
+		}
+	} else {
 		return fmt.Errorf("检查原应用包失败: %w", err)
 	}
 
 	if err := os.Rename(stageAppPath, dstAppPath); err != nil {
 		installErr := fmt.Errorf("替换应用包失败: %w", err)
-		if hadExisting {
+		if hasBackup {
 			if restoreErr := os.Rename(backupPath, dstAppPath); restoreErr != nil {
 				return errors.Join(ErrRollbackFailed, installErr, restoreErr)
 			}
@@ -216,7 +223,7 @@ func swapMacAppBundlesFallback(stageAppPath, dstAppPath, backupPath string) erro
 		return installErr
 	}
 
-	if hadExisting {
+	if hasBackup {
 		_ = os.RemoveAll(backupPath)
 	}
 	return nil

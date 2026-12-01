@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -261,5 +262,198 @@ func TestSafeRedirectPolicyBlocksHTTPSDowngradeAndExcessHops(t *testing.T) {
 	}
 	if err := safeRedirectPolicy(req, via); err == nil {
 		t.Fatal("expected >5 redirects to be rejected")
+	}
+}
+
+func TestCheckerOfficialOnlyMetadataAndSumsNeverUseProxy(t *testing.T) {
+	defaultChecker := NewChecker("1.0.0")
+	urls := defaultChecker.effectiveReleaseURLs()
+	if len(urls) != 1 || urls[0] != defaultReleaseDirectAPIURL {
+		t.Fatalf("default release URLs must be official-only, got %v", urls)
+	}
+
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer proxySrv.Close()
+
+	linuxSum := strings.Repeat("e", 64)
+	var officialSrv *httptest.Server
+	officialSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/maybk/tunnelkit/releases/download/v1.2.0/SHA256SUMS.txt" {
+			_, _ = fmt.Fprintf(w, "%s  tunnelkit-1.2.0-linux-amd64.tar.gz\n", linuxSum)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{
+			"tag_name": "v1.2.0",
+			"html_url": "https://github.com/maybk/tunnelkit/releases/tag/v1.2.0",
+			"assets": [
+				{
+					"name": "tunnelkit-1.2.0-linux-amd64.tar.gz",
+					"browser_download_url": "%s/maybk/tunnelkit/releases/download/v1.2.0/tunnelkit-1.2.0-linux-amd64.tar.gz",
+					"size": 1024
+				},
+				{
+					"name": "SHA256SUMS.txt",
+					"browser_download_url": "%s/maybk/tunnelkit/releases/download/v1.2.0/SHA256SUMS.txt",
+					"size": 128
+				}
+			]
+		}`, officialSrv.URL, officialSrv.URL)
+	}))
+	defer officialSrv.Close()
+
+	checker := NewChecker(
+		"1.1.0",
+		WithHTTPClient(officialSrv.Client()),
+		WithReleaseURLs(officialSrv.URL),
+		WithProxyPrefix(proxySrv.URL+"/"),
+		WithPlatform("linux", "amd64"),
+		WithAssetURLValidator(func(rawURL, _, _ string) bool {
+			return strings.HasPrefix(rawURL, officialSrv.URL+"/")
+		}),
+	)
+
+	info, err := checker.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if !info.CanSelfUpdate || info.AssetSHA256 != linuxSum {
+		t.Fatalf("unexpected info: %+v", info)
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("proxy must never be contacted for release metadata or SHA256SUMS.txt, got %d hits", proxyHits.Load())
+	}
+}
+
+func TestCheckerAPIRateLimitFallsBackToOfficialRedirectAnd404DoesNot(t *testing.T) {
+	winSum := strings.Repeat("9", 64)
+	var apiStatus atomic.Int32
+	var redirectHits atomic.Int32
+	var redirectTarget atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/latest":
+			w.WriteHeader(int(apiStatus.Load()))
+		case "/releases/latest":
+			redirectHits.Add(1)
+			http.Redirect(w, r, redirectTarget.Load().(string), http.StatusFound)
+		case "/releases/download/v1.3.0/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  tunnelkit-1.3.0-windows-amd64.zip\n", winSum)
+		default:
+			t.Errorf("unexpected request path (redirect must not be followed): %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	newTestChecker := func() *Checker {
+		return NewChecker(
+			"1.2.0",
+			WithHTTPClient(srv.Client()),
+			WithReleaseURLs(srv.URL+"/api/latest"),
+			WithReleaseLatestURL(srv.URL+"/releases/latest", srv.URL+"/releases/download"),
+			WithPlatform("windows", "amd64"),
+			WithReleaseURLValidator(func(rawURL, tag string) bool {
+				return rawURL == srv.URL+"/maybk/tunnelkit/releases/tag/"+tag
+			}),
+			WithAssetURLValidator(func(rawURL, _, _ string) bool {
+				return strings.HasPrefix(rawURL, srv.URL+"/releases/download/")
+			}),
+		)
+	}
+
+	// 1. API 返回 403 限流 -> 降级官方 302 重定向，且不跟随跳转到 HTML 页。
+	apiStatus.Store(http.StatusForbidden)
+	redirectTarget.Store(srv.URL + "/maybk/tunnelkit/releases/tag/v1.3.0")
+	info, err := newTestChecker().Check(context.Background())
+	if err != nil {
+		t.Fatalf("expected 403 fallback to succeed, got %v", err)
+	}
+	if !info.HasUpdate || info.LatestVersion != "1.3.0" || !info.CanSelfUpdate || info.AssetSHA256 != winSum {
+		t.Fatalf("unexpected fallback info: %+v", info)
+	}
+	if redirectHits.Load() != 1 {
+		t.Fatalf("expected 1 redirect fallback hit, got %d", redirectHits.Load())
+	}
+
+	// 2. API 返回 404 -> 直接返回 ErrNoPublishedRelease，绝不触发 302 降级。
+	apiStatus.Store(http.StatusNotFound)
+	_, err = newTestChecker().Check(context.Background())
+	if !errors.Is(err, ErrNoPublishedRelease) {
+		t.Fatalf("expected ErrNoPublishedRelease on 404, got %v", err)
+	}
+	if redirectHits.Load() != 1 {
+		t.Fatalf("404 must not trigger redirect fallback, got %d hits", redirectHits.Load())
+	}
+
+	// 3. API 返回 503 且 302 指向 /releases（尚无正式发布）-> ErrNoPublishedRelease。
+	apiStatus.Store(http.StatusServiceUnavailable)
+	redirectTarget.Store(srv.URL + "/maybk/tunnelkit/releases")
+	_, err = newTestChecker().Check(context.Background())
+	if !errors.Is(err, ErrNoPublishedRelease) {
+		t.Fatalf("expected ErrNoPublishedRelease when latest redirects to /releases, got %v", err)
+	}
+
+	// 4. API 返回 503 且 302 指向非法域名 -> 拒绝。
+	redirectTarget.Store("https://evil.example.com/maybk/tunnelkit/releases/tag/v9.9.9")
+	if _, err = newTestChecker().Check(context.Background()); err == nil {
+		t.Fatal("expected malicious 302 Location to be rejected")
+	}
+}
+
+func TestCheckFetchesSHA256SumsAtMostOnceAcrossCandidates(t *testing.T) {
+	const universalSum = "1111111111111111111111111111111111111111111111111111111111111111"
+	var sumsHits atomic.Int32
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"tag_name":"v1.4.0",
+				"html_url":"` + srv.URL + `/maybk/tunnelkit/releases/tag/v1.4.0",
+				"assets":[
+					{"name":"tunnelkit-1.4.0-macos-arm64.dmg","browser_download_url":"` + srv.URL + `/releases/download/v1.4.0/tunnelkit-1.4.0-macos-arm64.dmg","size":1024},
+					{"name":"tunnelkit-1.4.0-macos-universal.dmg","browser_download_url":"` + srv.URL + `/releases/download/v1.4.0/tunnelkit-1.4.0-macos-universal.dmg","size":2048},
+					{"name":"SHA256SUMS.txt","browser_download_url":"` + srv.URL + `/releases/download/v1.4.0/SHA256SUMS.txt","size":128}
+				]
+			}`))
+		case "/releases/download/v1.4.0/SHA256SUMS.txt":
+			sumsHits.Add(1)
+			_, _ = w.Write([]byte(universalSum + "  tunnelkit-1.4.0-macos-universal.dmg\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	checker := NewChecker(
+		"1.3.0",
+		WithHTTPClient(srv.Client()),
+		WithReleaseURLs(srv.URL+"/api/latest"),
+		WithPlatform("darwin", "arm64"),
+		WithReleaseURLValidator(func(rawURL, tag string) bool {
+			return rawURL == srv.URL+"/maybk/tunnelkit/releases/tag/"+tag
+		}),
+		WithAssetURLValidator(func(rawURL, _, _ string) bool {
+			return strings.HasPrefix(rawURL, srv.URL+"/releases/download/")
+		}),
+	)
+
+	info, err := checker.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if info.AssetName != "tunnelkit-1.4.0-macos-universal.dmg" || info.AssetSHA256 != universalSum || !info.CanSelfUpdate {
+		t.Fatalf("unexpected resolved asset: %+v", info)
+	}
+	if got := sumsHits.Load(); got != 1 {
+		t.Fatalf("SHA256SUMS.txt fetched %d times, want 1", got)
 	}
 }

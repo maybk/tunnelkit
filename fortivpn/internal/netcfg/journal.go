@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync"
 )
@@ -224,16 +223,8 @@ func (j *Journal) flushLocked() error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temp, j.path); err != nil {
+	if err := renameJournalFile(temp, j.path); err != nil {
 		return err
 	}
-	if runtime.GOOS != "windows" {
-		parent, err := os.Open(dir)
-		if err != nil {
-			return err
-		}
-		defer parent.Close()
-		return parent.Sync()
-	}
-	return nil
+	return syncJournalDir(dir)
 }

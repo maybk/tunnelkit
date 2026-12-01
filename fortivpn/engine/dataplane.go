@@ -3,12 +3,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"tunnelkit/fortivpn"
+	"tunnelkit/fortivpn/internal/netcfg"
 	"tunnelkit/fortivpn/internal/netdev"
 	"tunnelkit/fortivpn/internal/ppp"
-	"tunnelkit/fortivpn/internal/sslvpn"
 )
 
 const wakeJumpThreshold = 15 * time.Second
@@ -17,7 +18,35 @@ type dnsMaintainer interface {
 	EnsureDNS(ctx context.Context) error
 }
 
-func (s *session) deviceReaderBatchLoop(bdev batchDevice) {
+func (s *session) deviceReadError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.devReadErr
+}
+
+func (s *session) reportDeviceReadErr(dev Device, devClosed *atomic.Bool, err error) {
+	if err == nil || (devClosed != nil && devClosed.Load()) {
+		return
+	}
+	fe := fortivpn.WrapError(fortivpn.CodeDeviceFailed, "TUN device read failed", err)
+	s.mu.Lock()
+	activeDevice := s.dev == dev
+	if activeDevice && s.devReadErr == nil {
+		s.devReadErr = fe
+	}
+	s.mu.Unlock()
+	if !activeDevice {
+		return
+	}
+	if s.log != nil {
+		s.log.Error("TUN device read failed.", "error", err)
+	}
+	if lnk := s.activeLink.Load(); lnk != nil {
+		lnk.reportIOErr(fe)
+	}
+}
+
+func (s *session) deviceReaderBatchLoop(dev Device, bdev batchDevice, devClosed *atomic.Bool) {
 	batchSize := max(bdev.BatchSize(), 1)
 	ptrs := make([]*[]byte, batchSize)
 	bufs := make([][]byte, batchSize)
@@ -55,6 +84,7 @@ func (s *session) deviceReaderBatchLoop(bdev batchDevice) {
 			}
 		}
 		if err != nil {
+			s.reportDeviceReadErr(dev, devClosed, err)
 			return
 		}
 	}
@@ -197,7 +227,7 @@ func (l *link) classifyInboundWriteErr(err error) error {
 }
 
 func (l *link) canContinueInboundBatch(w *inboundBatchWriter) bool {
-	return w.count > 0 && w.count < w.limit && l.tconn.Buffered() >= sslvpn.FrameHeaderLen && !l.isClosing()
+	return w.count > 0 && w.count < w.limit && l.tconn.HasCompleteBufferedFrame() && !l.isClosing()
 }
 
 // detectWakeJump detects system sleep/wake across macOS, Linux, and Windows (both
@@ -233,7 +263,7 @@ func (s *session) ensureDNS(ctx context.Context) {
 	}
 	dnsCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := maintainer.EnsureDNS(dnsCtx); err != nil {
+	if err := maintainer.EnsureDNS(netcfg.WithLogger(dnsCtx, s.log)); err != nil {
 		s.log.Warn("DNS reconciliation after wake failed.", "error", err)
 	}
 }

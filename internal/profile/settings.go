@@ -76,6 +76,7 @@ func (s *Store) PatchSettings(patch SettingsPatch) (AppSettings, error) {
 	if err := s.writeSettingsLocked(saved); err != nil {
 		return AppSettings{}, err
 	}
+	_ = storage.MarkDataDirNoIndex(s.rootDir)
 	s.settingsRevision++
 	saved.Revision = s.settingsRevision
 	return saved, nil

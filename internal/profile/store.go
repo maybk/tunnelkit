@@ -3,6 +3,8 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,23 +17,26 @@ var ErrNotFound = errors.New("未找到指定的连接配置")
 
 // Store 管理连接配置的增删改查及应用偏好设置持久化，密码交由 secretVault 加密保存。
 type Store struct {
+	rootDir          string
 	path             string
 	settingsPath     string
 	settingsRevision uint64
 	secrets          *secretVault
+	writeProfilesFn  func([]Profile) error
 	mu               sync.Mutex
 }
 
 // NewStore 创建以 rootDir 为数据目录的配置仓库。
 func NewStore(rootDir string) *Store {
 	return &Store{
+		rootDir:      rootDir,
 		path:         storage.ProfilesPath(rootDir),
 		settingsPath: storage.SettingsPath(rootDir),
 		secrets:      newSecretVault(rootDir),
 	}
 }
 
-// PrepareStorage 在应用启动时无感迁移旧版主密钥并收紧已存在配置、设置与凭据文件的访问权限；
+// PrepareStorage 在应用启动时无感迁移旧版主密钥并收紧已存在数据目录、配置、设置与凭据文件的访问权限；
 // 对尚未初始化的空目录不做任何写入。
 func (s *Store) PrepareStorage() {
 	if s == nil {
@@ -40,9 +45,33 @@ func (s *Store) PrepareStorage() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.hasInitializedStorage() {
+		if err := storage.RestrictPrivateDir(s.rootDir); err != nil {
+			slog.Warn("收紧数据目录访问权限失败", "error", err)
+		}
+		if err := storage.MarkDataDirNoIndex(s.rootDir); err != nil {
+			slog.Warn("标记数据目录免索引失败", "error", err)
+		}
+	}
 	s.secrets.prepareStorage()
 	tightenPrivateFileIfBroad(s.path, "配置文件")
 	tightenPrivateFileIfBroad(s.settingsPath, "应用设置文件")
+}
+
+func (s *Store) hasInitializedStorage() bool {
+	for _, p := range []string{s.path, s.settingsPath, s.secrets.secretsPath, s.secrets.sealer.KeyPath()} {
+		if _, err := os.Lstat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) persistProfiles(profiles []Profile) error {
+	if s.writeProfilesFn != nil {
+		return s.writeProfilesFn(profiles)
+	}
+	return s.writeAll(profiles)
 }
 
 // List 返回所有已保存的连接配置。
@@ -126,12 +155,15 @@ func (s *Store) Save(in Input) (Profile, error) {
 		}
 	}
 
+	var rollbackSecret func() error
 	if normalized.Password != "" {
-		if err := s.secrets.save(normalized.ID, normalized.Password); err != nil {
-			if _, ok := errors.AsType[*secretAccessError](err); ok {
-				return Profile{}, err
+		var saveErr error
+		rollbackSecret, saveErr = s.secrets.saveWithRollback(normalized.ID, normalized.Password)
+		if saveErr != nil {
+			if _, ok := errors.AsType[*secretAccessError](saveErr); ok {
+				return Profile{}, saveErr
 			}
-			return Profile{}, fmt.Errorf("保存密码失败: %w", err)
+			return Profile{}, fmt.Errorf("保存密码失败: %w", saveErr)
 		}
 		hasSavedPwd = true
 	}
@@ -163,9 +195,15 @@ func (s *Store) Save(in Input) (Profile, error) {
 		profiles = append(profiles, item)
 	}
 
-	if err := s.writeAll(profiles); err != nil {
+	if err := s.persistProfiles(profiles); err != nil {
+		if rollbackSecret != nil {
+			if rbErr := rollbackSecret(); rbErr != nil {
+				return Profile{}, errors.Join(err, fmt.Errorf("恢复原密码失败: %w", rbErr))
+			}
+		}
 		return Profile{}, err
 	}
+	_ = storage.MarkDataDirNoIndex(s.rootDir)
 	return item, nil
 }
 
@@ -201,7 +239,8 @@ func (s *Store) TrustCert(id, sha256 string) (Profile, error) {
 	return p, nil
 }
 
-// Delete 删除配置并同步清除其密码。
+// Delete 删除配置并同步清除其密码：先提交 profiles.json 移除条目，成功后再清理对应密文，
+// 避免写盘失败时原密码已永久丢失。
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,10 +253,16 @@ func (s *Store) Delete(id string) error {
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := s.secrets.remove(id); err != nil {
+	remaining := make([]Profile, 0, len(profiles)-1)
+	remaining = append(remaining, profiles[:i]...)
+	remaining = append(remaining, profiles[i+1:]...)
+	if err := s.persistProfiles(remaining); err != nil {
 		return err
 	}
-	return s.writeAll(append(profiles[:i], profiles[i+1:]...))
+	if err := s.secrets.remove(id); err != nil {
+		slog.Warn("删除配置后清理密码条目失败", "profile", id, "error", err)
+	}
+	return nil
 }
 
 func indexOf(profiles []Profile, id string) int {

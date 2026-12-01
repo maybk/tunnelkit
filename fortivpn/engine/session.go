@@ -11,6 +11,7 @@ import (
 
 	"tunnelkit/fortivpn"
 	"tunnelkit/fortivpn/internal/netcfg"
+	"tunnelkit/fortivpn/internal/netdev"
 	"tunnelkit/fortivpn/internal/sslvpn"
 )
 
@@ -23,6 +24,8 @@ type session struct {
 
 	mu         sync.Mutex
 	dev        Device
+	devClosed  *atomic.Bool
+	devReadErr error
 	applied    netcfg.Applied
 	devWg      sync.WaitGroup
 	activeLink atomic.Pointer[link]
@@ -205,13 +208,17 @@ func (s *session) run(ctx context.Context) error {
 		attempt = 0
 		s.activeLink.Store(lnk)
 
-		s.emit(fortivpn.Event{
-			Phase: fortivpn.PhaseConnected,
-			Info:  &info,
-		})
-		s.log.Info("Tunnel is up and running.")
-
-		linkErr := lnk.runConnectedLoops(ctx)
+		var linkErr error
+		if devErr := s.deviceReadError(); devErr != nil {
+			linkErr = devErr
+		} else {
+			s.emit(fortivpn.Event{
+				Phase: fortivpn.PhaseConnected,
+				Info:  &info,
+			})
+			s.log.Info("Tunnel is up and running.")
+			linkErr = lnk.runConnectedLoops(ctx)
+		}
 		s.activeLink.CompareAndSwap(lnk, nil)
 
 		if ctx.Err() != nil {
@@ -222,6 +229,9 @@ func (s *session) run(ctx context.Context) error {
 		}
 
 		lnk.close()
+		if fortivpn.IsCode(linkErr, fortivpn.CodeDeviceFailed) {
+			_ = s.resetDevice()
+		}
 		reusingCookie = cookie != ""
 		if retry := s.shouldRetry(ctx, linkErr, everConnected, &attempt); retry {
 			continue
@@ -296,7 +306,55 @@ func (s *session) failAndCleanup(client *sslvpn.Client, cookie string, cause err
 	return fe
 }
 
-func (s *session) teardown(client *sslvpn.Client, cookie string) error {
+func (s *session) ensureDevice(mru int) error {
+	s.mu.Lock()
+	if s.dev != nil {
+		dev := s.dev
+		readErr := s.devReadErr
+		s.mu.Unlock()
+		if readErr == nil {
+			if setter, ok := dev.(interface{ SetMTU(int) }); ok && mru > 0 {
+				setter.SetMTU(mru)
+			}
+			return nil
+		}
+		// Existing TUN reader terminated unexpectedly; tear down stale routes/interface before recreating.
+		_ = s.resetDevice()
+		if s.opts.device != nil {
+			return readErr
+		}
+		s.mu.Lock()
+	}
+	var (
+		dev Device
+		err error
+	)
+	if s.opts.device != nil {
+		dev = s.opts.device
+	} else {
+		dev, err = netdev.Open(mru)
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+	}
+	devClosed := &atomic.Bool{}
+	s.dev = dev
+	s.devClosed = devClosed
+	s.devReadErr = nil
+	s.mu.Unlock()
+
+	if s.log != nil {
+		s.log.Info(fmt.Sprintf("Interface %s is UP.", dev.Name()))
+	}
+
+	s.devWg.Go(func() {
+		s.deviceReaderLoop(dev, devClosed)
+	})
+	return nil
+}
+
+func (s *session) resetDevice() error {
 	var cleanupErrors []error
 	s.activeLink.Store(nil)
 
@@ -305,10 +363,18 @@ func (s *session) teardown(client *sslvpn.Client, cookie string) error {
 	s.applied = nil
 	dev := s.dev
 	s.dev = nil
+	devClosed := s.devClosed
+	s.devClosed = nil
+	if devClosed != nil {
+		devClosed.Store(true)
+	}
+	s.devReadErr = nil
 	s.mu.Unlock()
 
 	if applied != nil {
-		s.log.Info("Restoring routes...")
+		if s.log != nil {
+			s.log.Info("Restoring routes...")
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		if err := applied.Close(cleanupCtx); err != nil {
 			cleanupErrors = append(cleanupErrors, err)
@@ -321,6 +387,14 @@ func (s *session) teardown(client *sslvpn.Client, cookie string) error {
 			cleanupErrors = append(cleanupErrors, err)
 		}
 		s.devWg.Wait()
+	}
+	return errors.Join(cleanupErrors...)
+}
+
+func (s *session) teardown(client *sslvpn.Client, cookie string) error {
+	var cleanupErrors []error
+	if err := s.resetDevice(); err != nil {
+		cleanupErrors = append(cleanupErrors, err)
 	}
 
 	if cookie != "" && client != nil {

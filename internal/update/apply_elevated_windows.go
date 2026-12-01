@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -32,10 +33,11 @@ func runElevatedInstaller(ctx context.Context, scriptPath, directory string) err
 		if errors.Is(err, privilege.ErrCancelled) {
 			return ErrElevationCancelled
 		}
-		return fmt.Errorf("Windows UAC 授权更新失败: %w", err)
+		return fmt.Errorf("管理员授权更新失败: %w", err)
 	}
 	if code != 0 {
-		return fmt.Errorf("管理员提权替换更新文件失败 (exit=%d)", code)
+		slog.Warn("管理员提权替换更新文件失败", "exit_code", code)
+		return errors.New("管理员授权更新失败")
 	}
 	return nil
 }

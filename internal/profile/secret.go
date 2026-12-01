@@ -37,14 +37,15 @@ func newSecretVault(rootDir string) *secretVault {
 	}
 }
 
-func (v *secretVault) save(profileID, password string) error {
+func (v *secretVault) saveWithRollback(profileID, password string) (func() error, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
 	secrets, err := v.readMap()
 	if err != nil {
-		return wrapSecretError("保存密码失败", err, false)
+		return nil, wrapSecretError("保存密码失败", err, false)
 	}
+	prevSealed, hadPrev := secrets[profileID]
 	// 库中若已存在除当前配置外的其他密码条目，必须复用已有主密钥，
 	// 严禁在缺少旧 secret.key 时自动新建主密钥造成双密钥混写损坏。
 	hasOther := hasOtherSecretKey(secrets, profileID)
@@ -55,13 +56,28 @@ func (v *secretVault) save(profileID, password string) error {
 		sealed, err = v.sealer.Encrypt(password)
 	}
 	if err != nil {
-		return wrapSecretError("保存密码失败", err, hasOther)
+		return nil, wrapSecretError("保存密码失败", err, hasOther)
 	}
 	secrets[profileID] = sealed
 	if err := v.writeMap(secrets); err != nil {
-		return wrapSecretError("保存密码失败", err, false)
+		return nil, wrapSecretError("保存密码失败", err, false)
 	}
-	return nil
+	rollback := func() error {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+
+		cur, readErr := v.readMap()
+		if readErr != nil {
+			return readErr
+		}
+		if hadPrev {
+			cur[profileID] = prevSealed
+		} else {
+			delete(cur, profileID)
+		}
+		return v.writeMap(cur)
+	}
+	return rollback, nil
 }
 
 func (v *secretVault) load(profileID string) (string, error) {

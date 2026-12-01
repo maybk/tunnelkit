@@ -10,103 +10,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
-	"runtime"
-	"slices"
-	"strings"
 )
 
 const maxExtractedBinaryBytes = 250 << 20 // 250 MiB
-
-// ErrRollbackFailed 表示组件恢复未完成，禁止直接降级重试覆盖剩余备份。
-var ErrRollbackFailed = errors.New("回滚原应用组件失败，已中止更新以保护备份文件")
-
-// ResolveExecutablePath 获取当前进程可执行文件的真实绝对路径（自动解析符号链接）。
-func ResolveExecutablePath() (string, error) {
-	selfExe, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("定位当前可执行文件失败: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(selfExe); err == nil {
-		selfExe = resolved
-	}
-	return selfExe, nil
-}
-
-// CleanupOldArtifacts 清理上次自更新在当前可执行文件同目录下遗留的备份文件。
-func CleanupOldArtifacts() {
-	selfExe, err := ResolveExecutablePath()
-	if err != nil {
-		return
-	}
-	CleanDirectoryBackups(filepath.Dir(selfExe))
-	if bundlePath, ok := ResolveMacAppBundlePath(selfExe); ok {
-		CleanMacBundleArtifacts(bundlePath)
-	}
-}
-
-// CanInstallCurrentProcess 判断当前正在运行的进程安装形态是否支持原地自更新。
-func CanInstallCurrentProcess() bool {
-	selfExe, err := ResolveExecutablePath()
-	if err != nil {
-		return false
-	}
-	return CanInstallInPlace(runtime.GOOS, selfExe, os.Getenv("APPIMAGE"))
-}
-
-// CanInstallInPlace 判断给定的平台、可执行文件路径与环境变量是否支持原地自更新替换。
-func CanInstallInPlace(goos, exePath, appImageEnv string) bool {
-	cleaned := strings.TrimSpace(exePath)
-	if cleaned == "" {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(goos)) {
-	case "darwin":
-		_, ok := ResolveMacAppBundlePath(cleaned)
-		return ok
-	case "windows":
-		return true
-	case "linux":
-		// AppImage 运行在只读 FUSE 挂载目录中，不支持按 tar.gz 原地解包替换内部文件。
-		return strings.TrimSpace(appImageEnv) == ""
-	default:
-		return false
-	}
-}
-
-// CleanDirectoryBackups 清理指定目录中的自更新备份文件。
-func CleanDirectoryBackups(dir string) {
-	for _, name := range []string{
-		"tunnelkit.exe.old",
-		"tunnelkit-helper.exe.old",
-		"wintun.dll.old",
-		"tunnelkit.old",
-		"tunnelkit-helper.old",
-	} {
-		_ = os.Remove(filepath.Join(dir, name))
-	}
-}
-
-// CleanMacBundleArtifacts 清理指定 macOS .app 同目录下遗留的自更新备份与暂存目录。
-func CleanMacBundleArtifacts(bundlePath string) {
-	if _, err := os.Lstat(bundlePath); err != nil {
-		return
-	}
-	_ = os.RemoveAll(bundlePath + ".bak")
-	_ = os.RemoveAll(bundlePath + ".stage")
-	parentDir := filepath.Dir(bundlePath)
-	stagePrefix := "." + filepath.Base(bundlePath) + ".stage-"
-	entries, err := os.ReadDir(parentDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), stagePrefix) {
-			_ = os.RemoveAll(filepath.Join(parentDir, entry.Name()))
-		}
-	}
-}
 
 // ExtractZipTargets 从 ZIP 归档中按文件名提取指定文件集到 destDir。
 func ExtractZipTargets(zipPath, destDir string, requiredFiles map[string]os.FileMode) error {
@@ -118,7 +25,7 @@ func ExtractZipTargets(zipPath, destDir string, requiredFiles map[string]os.File
 
 	extracted := make(map[string]bool, len(requiredFiles))
 	for _, f := range r.File {
-		if f.FileInfo().IsDir() {
+		if !f.Mode().IsRegular() {
 			continue
 		}
 		base := filepath.Base(filepath.Clean(filepath.FromSlash(f.Name)))
@@ -202,10 +109,18 @@ func writeLimitedFile(targetPath string, r io.Reader, mode os.FileMode) error {
 	}
 	limited := io.LimitReader(r, maxExtractedBinaryBytes+1)
 	n, copyErr := io.Copy(out, limited)
+	var syncErr error
+	if copyErr == nil {
+		syncErr = out.Sync()
+	}
 	closeErr := out.Close()
 	if copyErr != nil {
 		_ = os.Remove(targetPath)
 		return copyErr
+	}
+	if syncErr != nil {
+		_ = os.Remove(targetPath)
+		return syncErr
 	}
 	if closeErr != nil {
 		_ = os.Remove(targetPath)
@@ -216,101 +131,6 @@ func writeLimitedFile(targetPath string, r io.Reader, mode os.FileMode) error {
 		return errors.New("更新组件体积超出安全上限")
 	}
 	return os.Chmod(targetPath, mode)
-}
-
-// ReplaceFilesWithBackup 将 stageDir 中的文件原子替换到 targetDir（原文件先重命名为 .old，若中途失败自动逆序回滚）。
-func ReplaceFilesWithBackup(stageDir, targetDir string, names []string, mode os.FileMode, removeBackup bool) error {
-	var backedUp []string
-	var replaced []string
-
-	rollback := func() error {
-		var rollbackErr error
-		for _, name := range slices.Backward(replaced) {
-			if err := os.Remove(filepath.Join(targetDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				rollbackErr = errors.Join(rollbackErr, err)
-			}
-		}
-		for _, name := range slices.Backward(backedUp) {
-			oldPath := filepath.Join(targetDir, name+".old")
-			dstPath := filepath.Join(targetDir, name)
-			rollbackErr = errors.Join(rollbackErr, os.Rename(oldPath, dstPath))
-		}
-		return rollbackErr
-	}
-
-	fail := func(cause error) error {
-		if restoreErr := rollback(); restoreErr != nil {
-			return errors.Join(ErrRollbackFailed, cause, restoreErr)
-		}
-		return cause
-	}
-
-	for _, name := range names {
-		srcPath := filepath.Join(stageDir, name)
-		dstPath := filepath.Join(targetDir, name)
-		oldPath := dstPath + ".old"
-
-		_ = os.Remove(oldPath)
-		if _, err := os.Stat(dstPath); err == nil {
-			if err := os.Rename(dstPath, oldPath); err != nil {
-				return fail(err)
-			}
-			backedUp = append(backedUp, name)
-		}
-
-		if err := copyAndRenameFile(srcPath, dstPath, mode); err != nil {
-			return fail(err)
-		}
-		replaced = append(replaced, name)
-	}
-
-	if removeBackup {
-		for _, name := range backedUp {
-			_ = os.Remove(filepath.Join(targetDir, name+".old"))
-		}
-	}
-	return nil
-}
-
-func copyAndRenameFile(srcPath, dstPath string, mode os.FileMode) error {
-	in, err := os.Open(srcPath)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	tmpPath := dstPath + ".new"
-	_ = os.Remove(tmpPath)
-	if err := writeLimitedFile(tmpPath, in, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
-}
-
-// ResolveMacAppBundlePath 从可执行文件路径向上查找所属的 .app 包根目录。
-func ResolveMacAppBundlePath(exePath string) (string, bool) {
-	if !path.IsAbs(exePath) || strings.HasSuffix(exePath, "/") {
-		return "", false
-	}
-	cleaned := path.Clean(exePath)
-	dir := path.Dir(cleaned)
-	if path.Base(dir) != "MacOS" {
-		return "", false
-	}
-	contentsDir := path.Dir(dir)
-	if path.Base(contentsDir) != "Contents" {
-		return "", false
-	}
-	bundleDir := path.Dir(contentsDir)
-	base := path.Base(bundleDir)
-	if len(base) <= len(".app") || !strings.EqualFold(path.Ext(base), ".app") {
-		return "", false
-	}
-	return bundleDir, true
 }
 
 func fileSHA256Hex(filePath string) (string, error) {

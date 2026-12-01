@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,6 +39,12 @@ func TestReadRegularFileBounded(t *testing.T) {
 		gotEmpty, emptyInfo, err := ReadRegularFileBounded(emptyPath, 0)
 		if err != nil || len(gotEmpty) != 0 || emptyInfo == nil || !emptyInfo.Mode().IsRegular() {
 			t.Fatalf("ReadRegularFileBounded(empty, 0) = (%q, %v, %v)", gotEmpty, emptyInfo, err)
+		}
+
+		// 验证 maxBytes == math.MaxInt64 不会发生 +1 整数溢出导致读空。
+		gotMax, _, err := ReadRegularFileBounded(path, math.MaxInt64)
+		if err != nil || !bytes.Equal(gotMax, want) {
+			t.Fatalf("ReadRegularFileBounded(MaxInt64) = (%q, %v), want %q", gotMax, err, want)
 		}
 	})
 

@@ -137,17 +137,43 @@ func TestSwapMacAppBundlesFallbackAndRollback(t *testing.T) {
 		t.Fatalf("expected backup path to be removed, err=%v", err)
 	}
 
-	// 3. CleanMacBundleArtifacts 清理异常遗留目录。
+	// 3. CleanMacBundleArtifacts 清理异常遗留目录（包含 .new/.bak/.stage），且主 .app 缺失时保留唯一 .bak。
 	staleStage := filepath.Join(tmpDir, ".TunnelKit.app.stage-leftover")
 	_ = os.MkdirAll(staleStage, 0o755)
 	_ = os.MkdirAll(dstApp+".stage", 0o755)
+	_ = os.MkdirAll(dstApp+".new", 0o755)
 	_ = os.MkdirAll(bakApp, 0o755)
 	CleanMacBundleArtifacts(dstApp)
 	entries, _ := os.ReadDir(tmpDir)
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".TunnelKit.app.stage-") || strings.HasSuffix(entry.Name(), ".bak") || strings.HasSuffix(entry.Name(), ".stage") {
+		if strings.HasPrefix(entry.Name(), ".TunnelKit.app.stage-") ||
+			strings.HasSuffix(entry.Name(), ".bak") ||
+			strings.HasSuffix(entry.Name(), ".new") ||
+			strings.HasSuffix(entry.Name(), ".stage") {
 			t.Fatalf("expected artifact %q to be cleaned up", entry.Name())
 		}
+	}
+
+	// 4. 模拟上次替换崩溃后主 .app 缺失、仅存 .bak：清理不删 .bak，且回退替换失败时还原 .bak。
+	if err := os.RemoveAll(dstApp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(bakApp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bakApp, "marker"), []byte("orphan-backup"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	CleanMacBundleArtifacts(dstApp)
+	if _, err := os.Stat(bakApp); err != nil {
+		t.Fatalf("CleanMacBundleArtifacts must preserve orphan .bak when main bundle is missing: %v", err)
+	}
+	if err := swapMacAppBundlesFallback(filepath.Join(tmpDir, "missing.app"), dstApp, bakApp); err == nil {
+		t.Fatal("expected fallback swap to fail when staged bundle is missing")
+	}
+	restored, err := os.ReadFile(filepath.Join(dstApp, "marker"))
+	if err != nil || string(restored) != "orphan-backup" {
+		t.Fatalf("expected orphan .bak to be restored to dstApp, got %q (err=%v)", restored, err)
 	}
 }
 

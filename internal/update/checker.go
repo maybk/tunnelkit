@@ -1,12 +1,10 @@
-// Package update 提供应用版本更新检查、多源降级回退、发布页地址校验、应用内自更新与语义化版本比较。
+// Package update 提供官方 GitHub 版本元数据与 SHA-256 校验检查、镜像加速下载回退、发布地址白名单校验、三端原地自更新与语义化版本比较。
 package update
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"runtime"
@@ -21,8 +19,7 @@ const (
 	releaseRepoName            = "tunnelkit"
 	defaultProxyPrefix         = "https://gh-proxy.com/"
 	defaultReleaseDirectAPIURL = "https://api.github.com/repos/" + releaseRepoOwner + "/" + releaseRepoName + "/releases/latest"
-	defaultReleaseProxyAPIURL  = defaultProxyPrefix + defaultReleaseDirectAPIURL
-	perSourceCheckTimeout      = 6 * time.Second
+	perSourceCheckTimeout      = 10 * time.Second
 	maxReleaseResponseBytes    = 1 << 20 // 1 MiB
 	sha256SumsAssetName        = "SHA256SUMS.txt"
 )
@@ -35,7 +32,7 @@ var (
 	ErrUpdateInProgress    = errors.New("正在执行版本更新，请勿重复操作")
 	ErrSelfUpdateNotReady  = errors.New("当前平台或版本暂不支持应用内自动更新，请前往下载页手动更新")
 	ErrDownloadUpdate      = errors.New("下载更新安装包失败，请稍后重试或前往下载页手动下载")
-	ErrChecksumMismatch    = errors.New("更新安装包 SHA-256 校验失败，已中止安装")
+	ErrChecksumMismatch    = errors.New("更新安装包校验失败，已中止更新")
 	ErrElevationCancelled  = errors.New("已取消管理员授权，更新未安装")
 	ErrUpdateCancelled     = errors.New("已取消下载更新")
 	ErrUpdateNotReady      = errors.New("更新包尚未下载就绪，请重新下载")
@@ -66,11 +63,31 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
-// WithReleaseURLs 自定义更新检查的候选接口列表（按优先级顺序尝试）。
+// WithReleaseURLs 自定义更新检查的候选接口列表（按优先级顺序尝试；测试中显式设置时默认禁用对真实 GitHub 的 302 降级，除非另行指定 WithReleaseLatestURL）。
 func WithReleaseURLs(urls ...string) Option {
 	return func(c *Checker) {
 		if len(urls) > 0 {
 			c.releaseURLs = slices.Clone(urls)
+			c.customReleaseURLs = true
+		}
+	}
+}
+
+// WithReleaseLatestURL 自定义 302 重定向降级所用的 releases/latest 地址与资产下载基地址（主要用于测试）。
+func WithReleaseLatestURL(latestURL, downloadBaseURL string) Option {
+	return func(c *Checker) {
+		c.releaseLatestURL = strings.TrimSpace(latestURL)
+		if strings.TrimSpace(downloadBaseURL) != "" {
+			c.downloadBaseURL = strings.TrimSpace(downloadBaseURL)
+		}
+	}
+}
+
+// WithReleaseURLValidator 自定义发布页跳转 URL 校验器（仅用于本地 httptest 测试覆盖）。
+func WithReleaseURLValidator(validator func(rawURL, tag string) bool) Option {
+	return func(c *Checker) {
+		if validator != nil {
+			c.releaseURLValidator = validator
 		}
 	}
 }
@@ -163,19 +180,23 @@ type inFlightCheck struct {
 
 // Checker 负责向 GitHub Releases 查询最新正式版本、判断是否存在更新并驱动应用内自更新。
 type Checker struct {
-	version            string
-	goos               string
-	goarch             string
-	proxyPrefix        string
-	httpClient         *http.Client
-	releaseURLs        []string
-	applier            ApplierFunc
-	assetURLValidator  func(rawURL, tag, assetName string) bool
-	preUpdateHook      func(context.Context) error
-	progressListener   ProgressFunc
-	restartHandler     func(restartFn func() error) error
-	updateFinishedHook func(restarting bool)
-	selfUpdateCapable  bool
+	version             string
+	goos                string
+	goarch              string
+	proxyPrefix         string
+	httpClient          *http.Client
+	releaseURLs         []string
+	customReleaseURLs   bool
+	releaseLatestURL    string
+	downloadBaseURL     string
+	applier             ApplierFunc
+	releaseURLValidator func(rawURL, tag string) bool
+	assetURLValidator   func(rawURL, tag, assetName string) bool
+	preUpdateHook       func(context.Context) error
+	progressListener    ProgressFunc
+	restartHandler      func(restartFn func() error) error
+	updateFinishedHook  func(restarting bool)
+	selfUpdateCapable   bool
 
 	mu             sync.Mutex
 	revision       uint64
@@ -204,21 +225,19 @@ func safeRedirectPolicy(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// NewChecker 创建版本更新检查器，默认优先请求加速源，失败时自动回退至 GitHub 官方源。
+// NewChecker 创建版本更新检查器：版本元数据与 SHA-256 校验和仅从官方 GitHub 获取，
+// 仅在下载二进制安装包时优先尝试加速镜像并支持自动回退官方源。
 func NewChecker(version string, opts ...Option) *Checker {
 	c := &Checker{
-		version:     version,
-		goos:        runtime.GOOS,
-		goarch:      runtime.GOARCH,
-		proxyPrefix: defaultProxyPrefix,
-		httpClient:  &http.Client{Timeout: 10 * time.Second, CheckRedirect: safeRedirectPolicy},
-		releaseURLs: []string{
-			defaultReleaseProxyAPIURL,
-			defaultReleaseDirectAPIURL,
-		},
-		applier:           applyPlatformUpdate,
-		assetURLValidator: IsValidAssetDownloadURL,
-		selfUpdateCapable: true,
+		version:             version,
+		goos:                runtime.GOOS,
+		goarch:              runtime.GOARCH,
+		proxyPrefix:         defaultProxyPrefix,
+		httpClient:          &http.Client{Timeout: 15 * time.Second, CheckRedirect: safeRedirectPolicy},
+		applier:             applyPlatformUpdate,
+		releaseURLValidator: IsValidReleaseURL,
+		assetURLValidator:   IsValidAssetDownloadURL,
+		selfUpdateCapable:   true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -226,6 +245,44 @@ func NewChecker(version string, opts ...Option) *Checker {
 		}
 	}
 	return c
+}
+
+func (c *Checker) effectiveReleaseURLs() []string {
+	if len(c.releaseURLs) > 0 {
+		return c.releaseURLs
+	}
+	return []string{defaultReleaseDirectAPIURL}
+}
+
+func (c *Checker) effectiveReleaseLatestURL() string {
+	if c.releaseLatestURL != "" {
+		return c.releaseLatestURL
+	}
+	if c.customReleaseURLs {
+		return ""
+	}
+	return defaultReleaseLatestURL
+}
+
+func (c *Checker) effectiveDownloadBaseURL() string {
+	if c.downloadBaseURL != "" {
+		return c.downloadBaseURL
+	}
+	return defaultDownloadBaseURL
+}
+
+func (c *Checker) effectiveReleaseURLValidator() func(rawURL, tag string) bool {
+	if c.releaseURLValidator != nil {
+		return c.releaseURLValidator
+	}
+	return IsValidReleaseURL
+}
+
+func (c *Checker) effectiveAssetURLValidator() func(rawURL, tag, assetName string) bool {
+	if c.assetURLValidator != nil {
+		return c.assetURLValidator
+	}
+	return IsValidAssetDownloadURL
 }
 
 func (c *Checker) safeHTTPClient(minTimeout time.Duration) *http.Client {
@@ -272,10 +329,7 @@ func (c *Checker) Check(ctx context.Context) (Info, error) {
 	c.mu.Unlock()
 	dispatchState(startSnap, startListener)
 
-	urls := c.releaseURLs
-	if len(urls) == 0 {
-		urls = []string{defaultReleaseProxyAPIURL, defaultReleaseDirectAPIURL}
-	}
+	urls := c.effectiveReleaseURLs()
 
 	var (
 		checkedInfo Info
@@ -293,6 +347,16 @@ func (c *Checker) Check(ctx context.Context) (Info, error) {
 			break
 		}
 		checkErr = err
+	}
+	// API 返回 404 明确表示尚无正式发布；其余限流/网络/解析异常自动降级至官方 releases/latest 302 重定向。
+	if checkErr != nil && !errors.Is(checkErr, context.Canceled) && !errors.Is(checkErr, ErrNoPublishedRelease) && c.effectiveReleaseLatestURL() != "" {
+		slog.Warn("官方版本接口检查失败，降级使用官方重定向解析", "error", checkErr)
+		if redirInfo, redirErr := c.fetchLatestViaRedirect(ctx, current); redirErr == nil {
+			checkedInfo = redirInfo
+			checkErr = nil
+		} else if errors.Is(redirErr, context.Canceled) || errors.Is(redirErr, ErrNoPublishedRelease) {
+			checkErr = redirErr
+		}
 	}
 	if checkErr == nil && checkedInfo.LatestVersion == "" {
 		checkErr = ErrCheckUpdateFailed
@@ -330,164 +394,4 @@ func (c *Checker) Check(ctx context.Context) (Info, error) {
 		return Info{}, checkErr
 	}
 	return checkedInfo, nil
-}
-
-type githubReleaseAsset struct {
-	Name               string `json:"name"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-	Size               int64  `json:"size"`
-	Digest             string `json:"digest"`
-}
-
-type githubReleasePayload struct {
-	TagName    string               `json:"tag_name"`
-	HTMLURL    string               `json:"html_url"`
-	Draft      bool                 `json:"draft"`
-	Prerelease bool                 `json:"prerelease"`
-	Assets     []githubReleaseAsset `json:"assets"`
-}
-
-func (c *Checker) fetchReleaseFrom(parentCtx context.Context, endpoint, currentVersion string) (Info, error) {
-	ctx, cancel := context.WithTimeout(parentCtx, perSourceCheckTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return Info{}, ErrCheckUpdateFailed
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", fmt.Sprintf("TunnelKit/%s", currentVersion))
-
-	resp, err := c.safeHTTPClient(0).Do(req)
-	if err != nil {
-		if parentCtx.Err() != nil {
-			return Info{}, parentCtx.Err()
-		}
-		return Info{}, ErrCheckUpdateFailed
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return Info{}, ErrNoPublishedRelease
-	}
-	if resp.StatusCode != http.StatusOK {
-		return Info{}, ErrCheckUpdateFailed
-	}
-
-	var payload githubReleasePayload
-	if err := json.UnmarshalRead(io.LimitReader(resp.Body, maxReleaseResponseBytes), &payload); err != nil {
-		return Info{}, ErrInvalidReleaseInfo
-	}
-
-	tag := strings.TrimSpace(payload.TagName)
-	latest := strings.TrimPrefix(tag, "v")
-	releaseURL := strings.TrimSpace(payload.HTMLURL)
-	if tag == "" || latest == "" || payload.Draft || payload.Prerelease || !IsValidReleaseURL(releaseURL, tag) {
-		return Info{}, ErrInvalidReleaseInfo
-	}
-	if _, ok := parseVersionParts(latest); !ok {
-		return Info{}, ErrInvalidReleaseInfo
-	}
-
-	hasUpdate := IsNewerVersion(currentVersion, latest)
-	info := Info{
-		CurrentVersion: currentVersion,
-		LatestVersion:  latest,
-		HasUpdate:      hasUpdate,
-		ReleaseURL:     releaseURL,
-	}
-
-	if matched, ok := c.resolvePlatformAsset(parentCtx, tag, latest, payload.Assets); ok {
-		info.AssetName = matched.Name
-		info.AssetURL = matched.BrowserDownloadURL
-		info.AssetSize = matched.Size
-		info.AssetSHA256 = matched.Digest
-		info.CanSelfUpdate = hasUpdate && c.selfUpdateCapable && info.AssetSHA256 != ""
-	}
-
-	return info, nil
-}
-
-func (c *Checker) resolvePlatformAsset(ctx context.Context, tag, latest string, assets []githubReleaseAsset) (githubReleaseAsset, bool) {
-	candidates := ExpectedAssetNames(latest, c.goos, c.goarch)
-	if len(candidates) == 0 || len(assets) == 0 {
-		return githubReleaseAsset{}, false
-	}
-
-	validateURL := c.assetURLValidator
-	if validateURL == nil {
-		validateURL = IsValidAssetDownloadURL
-	}
-
-	byName := make(map[string]githubReleaseAsset, len(assets))
-	for _, a := range assets {
-		name := strings.TrimSpace(a.Name)
-		dlURL := strings.TrimSpace(a.BrowserDownloadURL)
-		if name == "" || dlURL == "" {
-			continue
-		}
-		a.Name = name
-		a.BrowserDownloadURL = dlURL
-		byName[name] = a
-	}
-
-	for _, candidate := range candidates {
-		asset, exists := byName[candidate]
-		if !exists || !validateURL(asset.BrowserDownloadURL, tag, asset.Name) {
-			continue
-		}
-		if sum, ok := ParseSHA256Digest(asset.Digest); ok {
-			asset.Digest = sum
-			return asset, true
-		}
-		// 若 GitHub API 资产未直接携带 digest 字段，尝试从同 Release 的 SHA256SUMS.txt 获取。
-		if sumsAsset, hasSums := byName[sha256SumsAssetName]; hasSums &&
-			validateURL(sumsAsset.BrowserDownloadURL, tag, sha256SumsAssetName) {
-			if sum, ok := c.fetchChecksumFromSumsAsset(ctx, sumsAsset.BrowserDownloadURL, asset.Name); ok {
-				asset.Digest = sum
-				return asset, true
-			}
-		}
-	}
-	return githubReleaseAsset{}, false
-}
-
-func (c *Checker) fetchChecksumFromSumsAsset(parentCtx context.Context, sumsURL, targetAsset string) (string, bool) {
-	for _, u := range c.candidateDownloadURLs(sumsURL) {
-		ctx, cancel := context.WithTimeout(parentCtx, perSourceCheckTimeout)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			cancel()
-			continue
-		}
-		resp, err := c.safeHTTPClient(0).Do(req)
-		if err != nil {
-			cancel()
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		_ = resp.Body.Close()
-		cancel()
-		if readErr != nil || resp.StatusCode != http.StatusOK {
-			continue
-		}
-		if sum, ok := ParseSHA256Sums(string(body), targetAsset); ok {
-			return sum, true
-		}
-	}
-	return "", false
-}
-
-func (c *Checker) candidateDownloadURLs(directURL string) []string {
-	prefix := strings.TrimSpace(c.proxyPrefix)
-	if prefix == "" {
-		return []string{directURL}
-	}
-	if prefix == defaultProxyPrefix && !strings.HasPrefix(directURL, "https://github.com/") {
-		return []string{directURL}
-	}
-	if !strings.HasSuffix(prefix, "/") {
-		prefix += "/"
-	}
-	return []string{prefix + directURL, directURL}
 }

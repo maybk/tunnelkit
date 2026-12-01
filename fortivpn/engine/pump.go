@@ -3,9 +3,9 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -21,43 +21,9 @@ const (
 	dataQueueSize = 256
 )
 
-func (s *session) ensureDevice(mru int) error {
-	s.mu.Lock()
-	if s.dev != nil {
-		dev := s.dev
-		s.mu.Unlock()
-		if setter, ok := dev.(interface{ SetMTU(int) }); ok && mru > 0 {
-			setter.SetMTU(mru)
-		}
-		return nil
-	}
-	var (
-		dev Device
-		err error
-	)
-	if s.opts.device != nil {
-		dev = s.opts.device
-	} else {
-		dev, err = netdev.Open(mru)
-		if err != nil {
-			s.mu.Unlock()
-			return err
-		}
-	}
-	s.dev = dev
-	s.mu.Unlock()
-
-	s.log.Info(fmt.Sprintf("Interface %s is UP.", dev.Name()))
-
-	s.devWg.Go(func() {
-		s.deviceReaderLoop(dev)
-	})
-	return nil
-}
-
-func (s *session) deviceReaderLoop(dev Device) {
+func (s *session) deviceReaderLoop(dev Device, devClosed *atomic.Bool) {
 	if bdev, ok := dev.(batchDevice); ok && bdev.BatchSize() > 1 {
-		s.deviceReaderBatchLoop(bdev)
+		s.deviceReaderBatchLoop(dev, bdev, devClosed)
 		return
 	}
 
@@ -75,6 +41,7 @@ func (s *session) deviceReaderLoop(dev Device) {
 			n, err := fastDev.ReadPacketAt(buf, outboundIPOffset)
 			if err != nil {
 				putDataFrameBuf(bufPtr)
+				s.reportDeviceReadErr(dev, devClosed, err)
 				return
 			}
 			if n <= 0 {
@@ -91,6 +58,7 @@ func (s *session) deviceReaderLoop(dev Device) {
 
 		n, err := dev.ReadPacket(fallbackScratch)
 		if err != nil {
+			s.reportDeviceReadErr(dev, devClosed, err)
 			return
 		}
 		if n <= 0 {

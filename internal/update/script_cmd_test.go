@@ -17,6 +17,7 @@ func TestBuildWindowsFileUpdateStructure(t *testing.T) {
 		"setlocal DisableDelayedExpansion",
 		`copy /y "C:\Temp\stage%%1!\tunnelkit.exe" "C:\Program Files\TunnelKit\tunnelkit.exe.new" >nul || goto rollback`,
 		`copy /y "C:\Temp\stage%%1!\wintun.dll" "C:\Program Files\TunnelKit\wintun.dll.new" >nul || goto rollback`,
+		`) else if exist "C:\Program Files\TunnelKit\tunnelkit.exe.old" (`,
 		`move /y "C:\Program Files\TunnelKit\tunnelkit.exe.new" "C:\Program Files\TunnelKit\tunnelkit.exe" >nul || goto rollback`,
 		`if exist "C:\Program Files\TunnelKit\wintun.dll.old"`,
 		":rollback",

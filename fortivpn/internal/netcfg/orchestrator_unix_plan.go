@@ -2,6 +2,7 @@ package netcfg
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"sync"
@@ -179,19 +180,27 @@ func (a *unixApplied) Update(ctx context.Context, d Desired) error {
 	}
 
 	toRemove, updatedRoutes, toAdd := DiffRoutes(a.tunnelRoutes, d.Routes)
-	for _, r := range toRemove {
-		_ = a.ops.deleteTunnelRoute(ctx, a.run, r, a.desired.Iface)
-	}
 	for _, r := range toAdd {
 		created, err := a.ops.addTunnelRoute(ctx, a.run, r, d.Iface)
 		if err != nil {
+			a.tunnelRoutes = append(updatedRoutes, toRemove...)
 			return fortivpn.WrapError(fortivpn.CodeNetcfgFailed, "netcfg: add updated route failed", err)
 		}
 		if created {
 			updatedRoutes = append(updatedRoutes, r)
 		}
 	}
+	var routeRemoveErrs []error
+	for _, r := range toRemove {
+		if err := a.ops.deleteTunnelRoute(ctx, a.run, r, a.desired.Iface); err != nil {
+			updatedRoutes = append(updatedRoutes, r)
+			routeRemoveErrs = append(routeRemoveErrs, err)
+		}
+	}
 	a.tunnelRoutes = updatedRoutes
+	if len(routeRemoveErrs) > 0 {
+		return fortivpn.WrapError(fortivpn.CodeNetcfgFailed, "netcfg: remove obsolete tunnel routes failed", errors.Join(routeRemoveErrs...))
+	}
 
 	if HasEffectiveDNS(d.DNS) {
 		if a.ops.dnsStaticKey != "" {
@@ -279,12 +288,24 @@ func (a *unixApplied) Close(ctx context.Context) error {
 		defer func() { _ = a.ops.closeOps() }()
 	}
 
-	for _, route := range slices.Backward(a.tunnelRoutes) {
-		_ = a.ops.deleteTunnelRoute(ctx, a.run, route, a.desired.Iface)
+	var remainingRoutes []netip.Prefix
+	var routeCloseErrs []error
+	if a.ops.deleteTunnelRoute != nil {
+		for _, route := range slices.Backward(a.tunnelRoutes) {
+			if err := a.ops.deleteTunnelRoute(ctx, a.run, route, a.desired.Iface); err != nil {
+				remainingRoutes = append(remainingRoutes, route)
+				routeCloseErrs = append(routeCloseErrs, err)
+			}
+		}
 	}
-	a.tunnelRoutes = nil
+	slices.Reverse(remainingRoutes)
+	a.tunnelRoutes = remainingRoutes
 
-	return rollbackUnixJournal(ctx, a.run, a.journal, a.ops)
+	journalErr := rollbackUnixJournal(ctx, a.run, a.journal, a.ops)
+	if len(routeCloseErrs) > 0 {
+		return errors.Join(append(routeCloseErrs, journalErr)...)
+	}
+	return journalErr
 }
 
 func recoverUnixWithOps(ctx context.Context, journalPath string, run cmdRunner, ops unixPlatformOps) error {

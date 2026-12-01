@@ -40,7 +40,7 @@ func (a *UpdateAPI) OpenWindow() {
 	}
 }
 
-// Check 检查 GitHub Releases 最新正式版本（优先使用加速源，失败时自动回退官方直连源）。
+// Check 从官方 GitHub Releases 检查最新正式版本（接口异常时自动降级官方重定向解析）。
 func (a *UpdateAPI) Check(ctx context.Context) (UpdateInfo, error) {
 	return a.checker.Check(ctx)
 }

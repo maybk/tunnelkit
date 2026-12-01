@@ -38,7 +38,7 @@ func TestDeviceReaderPreservesIPv4Packets(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				s.deviceReaderLoop(dev)
+				s.deviceReaderLoop(dev, nil)
 			}()
 			t.Cleanup(func() { _ = dev.Close(); <-done })
 
@@ -125,7 +125,7 @@ func TestDeviceReaderBatchLoopReadsMultipleSegments(t *testing.T) {
 	s := &session{}
 	l := &link{dataCh: make(chan *[]byte, 8), doneCh: make(chan struct{})}
 	s.activeLink.Store(l)
-	s.deviceReaderLoop(dev)
+	s.deviceReaderLoop(dev, nil)
 
 	if len(l.dataCh) != 3 {
 		t.Fatalf("queued packets = %d, want 3", len(l.dataCh))
@@ -308,4 +308,145 @@ func TestDetectWakeJump(t *testing.T) {
 	if detectWakeJump(time.Time{}, time.Now(), 2*time.Second, wakeJumpThreshold) {
 		t.Fatal("zero prev time must not trigger wake jump")
 	}
+}
+
+type failingReadDevice struct {
+	name      string
+	batchSize int
+	err       error
+	closed    bool
+}
+
+func (f *failingReadDevice) Name() string                   { return f.name }
+func (f *failingReadDevice) MTU() int                       { return 1400 }
+func (f *failingReadDevice) BatchSize() int                 { return f.batchSize }
+func (f *failingReadDevice) WritePacket([]byte) error       { return nil }
+func (f *failingReadDevice) Close() error                   { f.closed = true; return nil }
+func (f *failingReadDevice) ReadPacket([]byte) (int, error) { return 0, f.err }
+func (f *failingReadDevice) ReadBatch([][]byte, []int, int) (int, error) {
+	return 0, f.err
+}
+func (f *failingReadDevice) WriteBatch(bufs [][]byte, _ int) (int, error) {
+	return len(bufs), nil
+}
+
+func TestDeviceReaderPropagatesFatalReadErrors(t *testing.T) {
+	readFailure := errors.New("interface removed")
+	for _, tc := range []struct {
+		name      string
+		batchSize int
+	}{
+		{name: "single", batchSize: 1},
+		{name: "batch", batchSize: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dev := &failingReadDevice{name: "utun9", batchSize: tc.batchSize, err: readFailure}
+			s := &session{dev: dev}
+			l := &link{
+				sess:    s,
+				dataCh:  make(chan *[]byte, 4),
+				doneCh:  make(chan struct{}),
+				ioErrCh: make(chan error, 2),
+			}
+			s.activeLink.Store(l)
+
+			s.deviceReaderLoop(dev, nil)
+
+			select {
+			case err := <-l.ioErrCh:
+				if !fortivpn.IsCode(err, fortivpn.CodeDeviceFailed) || !errors.Is(err, readFailure) {
+					t.Fatalf("unexpected ioErr: %v", err)
+				}
+			default:
+				t.Fatal("expected TUN read error to propagate to active link")
+			}
+			if err := s.deviceReadError(); !fortivpn.IsCode(err, fortivpn.CodeDeviceFailed) {
+				t.Fatalf("expected session to record CodeDeviceFailed, got %v", err)
+			}
+		})
+	}
+}
+
+func TestReaderBatchStepFlushesImmediatelyWhenNextFrameIncomplete(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	p1 := makeTestIPv4(100, 0x51)
+	p2 := makeTestIPv4(120, 0x52)
+
+	f1 := make([]byte, ppp.HeaderLen+len(p1))
+	ppp.PutFrameHeader(f1[:ppp.HeaderLen], ppp.ProtocolIP)
+	copy(f1[ppp.HeaderLen:], p1)
+	wire1 := sslvpn.EncodeFrame(f1)
+
+	f2 := make([]byte, ppp.HeaderLen+len(p2))
+	ppp.PutFrameHeader(f2[:ppp.HeaderLen], ppp.ProtocolIP)
+	copy(f2[ppp.HeaderLen:], p2)
+	wire2 := sslvpn.EncodeFrame(f2)
+
+	// Deliver frame 1 plus only frame 2's header + partial body in one write;
+	// frame 1 must flush to TUN immediately without waiting for frame 2's remainder.
+	firstChunk := append(append([]byte(nil), wire1...), wire2[:sslvpn.FrameHeaderLen+10]...)
+	remainder := wire2[sslvpn.FrameHeaderLen+10:]
+
+	writtenNotify := make(chan int, 4)
+	dev := &notifyBatchDevice{
+		fakeBatchDevice: newFakeBatchDevice(8),
+		onWrite:         func(n int) { writtenNotify <- n },
+	}
+	s := &session{dev: dev}
+	l := &link{
+		sess:   s,
+		tconn:  sslvpn.NewTunnelConn(client),
+		doneCh: make(chan struct{}),
+	}
+
+	loopErrCh := make(chan error, 1)
+	go func() {
+		loopErrCh <- l.readerLoop()
+	}()
+
+	if _, err := server.Write(firstChunk); err != nil {
+		t.Fatalf("write firstChunk: %v", err)
+	}
+
+	select {
+	case count := <-writtenNotify:
+		if count != 1 {
+			t.Fatalf("first flush count = %d, want 1", count)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("complete frame 1 stalled waiting for incomplete buffered frame 2")
+	}
+
+	if _, err := server.Write(remainder); err != nil {
+		t.Fatalf("write remainder: %v", err)
+	}
+	select {
+	case count := <-writtenNotify:
+		if count != 1 {
+			t.Fatalf("second flush count = %d, want 1", count)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("frame 2 did not flush after remainder arrived")
+	}
+
+	_ = server.Close()
+	if err := <-loopErrCh; err != nil && !fortivpn.IsCode(err, fortivpn.CodeConnectionLost) {
+		t.Fatalf("unexpected readerLoop error: %v", err)
+	}
+}
+
+type notifyBatchDevice struct {
+	*fakeBatchDevice
+	onWrite func(int)
+}
+
+func (n *notifyBatchDevice) WriteBatch(bufs [][]byte, offset int) (int, error) {
+	count, err := n.fakeBatchDevice.WriteBatch(bufs, offset)
+	if err == nil && n.onWrite != nil {
+		n.onWrite(count)
+	}
+	return count, err
 }

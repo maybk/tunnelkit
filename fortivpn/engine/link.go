@@ -134,7 +134,7 @@ func (l *link) isClosing() bool {
 }
 
 func (l *link) reportIOErr(err error) {
-	if err == nil {
+	if err == nil || l.ioErrCh == nil {
 		return
 	}
 	select {

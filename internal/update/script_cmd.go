@@ -57,13 +57,17 @@ func buildWindowsFileUpdateWithHelperSync(
 			`"%SystemRoot%\System32\certutil.exe" -hashfile `+dstNew+` SHA256 | "%SystemRoot%\System32\findstr.exe" /i /l /x `+cmdQuote(sum)+` >nul || goto rollback`,
 		)
 	}
-	// 3. 校验全部通过后再备份原文件并原子替换。
+	// 3. 校验全部通过后再备份原文件并原子替换；若目标已缺失但保留上次备份，则直接纳入回滚集合。
 	for i, name := range names {
 		dst := winJoin(targetDir, name)
 		lines = append(lines,
-			"if exist "+cmdQuote(dst+".old")+" (", "del /f /q "+cmdQuote(dst+".old")+" || goto rollback", ")",
-			"if exist "+cmdQuote(dst)+" (", "move /y "+cmdQuote(dst)+" "+cmdQuote(dst+".old")+" >nul || goto rollback",
-			fmt.Sprintf("set backed_%d=1", i), ")",
+			"if exist "+cmdQuote(dst)+" (",
+			"if exist "+cmdQuote(dst+".old")+" del /f /q "+cmdQuote(dst+".old")+" || goto rollback",
+			"move /y "+cmdQuote(dst)+" "+cmdQuote(dst+".old")+" >nul || goto rollback",
+			fmt.Sprintf("set backed_%d=1", i),
+			") else if exist "+cmdQuote(dst+".old")+" (",
+			fmt.Sprintf("set backed_%d=1", i),
+			")",
 		)
 	}
 	for i, name := range names {

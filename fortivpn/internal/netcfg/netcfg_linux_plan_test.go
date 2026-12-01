@@ -1,8 +1,10 @@
 package netcfg
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -76,7 +78,8 @@ func TestLinuxApplyUpdateAndRollbackWithResolvectl(t *testing.T) {
 	}
 
 	var sawAddrFlush, sawAddr, sawLinkUp, sawTunnelAdd, sawHostRouteAdd, sawResolvectlSplit, sawResolvectlFull, sawResolvectlRevert, sawHostRouteDel bool
-	for _, c := range calls {
+	firstDefaultRouteIdx, firstDomainIdx, firstDNSIdx := -1, -1, -1
+	for i, c := range calls {
 		switch {
 		case c.name == "ip" && c.args == "-4 addr flush dev forti0":
 			sawAddrFlush = true
@@ -88,8 +91,19 @@ func TestLinuxApplyUpdateAndRollbackWithResolvectl(t *testing.T) {
 			sawTunnelAdd = true
 		case c.name == "ip" && c.args == "-4 route add 198.51.100.10/32 via 192.168.1.1 dev eth0":
 			sawHostRouteAdd = true
+		case c.name == "resolvectl" && c.args == "default-route forti0 false":
+			if firstDefaultRouteIdx < 0 {
+				firstDefaultRouteIdx = i
+			}
 		case c.name == "resolvectl" && c.args == "domain forti0 ~corp.example.com":
 			sawResolvectlSplit = true
+			if firstDomainIdx < 0 {
+				firstDomainIdx = i
+			}
+		case c.name == "resolvectl" && c.args == "dns forti0 10.0.0.53":
+			if firstDNSIdx < 0 {
+				firstDNSIdx = i
+			}
 		case c.name == "resolvectl" && c.args == "domain forti0 ~. corp.example.com":
 			sawResolvectlFull = true
 		case c.name == "resolvectl" && c.args == "revert forti0":
@@ -97,6 +111,10 @@ func TestLinuxApplyUpdateAndRollbackWithResolvectl(t *testing.T) {
 		case c.name == "ip" && c.args == "-4 route del 198.51.100.10/32 via 192.168.1.1 dev eth0":
 			sawHostRouteDel = true
 		}
+	}
+	if firstDefaultRouteIdx < 0 || firstDomainIdx < 0 || firstDNSIdx < 0 || !(firstDefaultRouteIdx < firstDomainIdx && firstDomainIdx < firstDNSIdx) {
+		t.Fatalf("expected resolvectl ordering default-route -> domain -> dns, got indices %d/%d/%d",
+			firstDefaultRouteIdx, firstDomainIdx, firstDNSIdx)
 	}
 	if !sawAddrFlush || !sawAddr || !sawLinkUp || !sawTunnelAdd || !sawHostRouteAdd || !sawResolvectlSplit || !sawResolvectlFull || !sawResolvectlRevert || !sawHostRouteDel {
 		t.Fatalf("missing expected Linux commands: flush=%v addr=%v link=%v tunnelAdd=%v hostAdd=%v split=%v full=%v revert=%v hostDel=%v",
@@ -394,5 +412,44 @@ func TestLinuxEnsureDNSBackendFallbackUpdatesJournalAndCleansUp(t *testing.T) {
 	}
 	if !sawResolvconfDel {
 		t.Fatal("expected Close to remove fallback resolvconf entry")
+	}
+}
+
+func TestLinuxSplitDNSResolvconfFallbackWarnsOnceViaContextLogger(t *testing.T) {
+	jPath := filepath.Join(t.TempDir(), "journal.json")
+	journal := NewJournal(jPath)
+	runner := func(_ context.Context, _ string, name string, args ...string) (string, error) {
+		if name == "resolvectl" {
+			return "", errors.New("systemd-resolved inactive")
+		}
+		return "", nil
+	}
+	plan := DNSPlan{
+		Mode:    fortivpn.DNSSplit,
+		Servers: []netip.Addr{netip.MustParseAddr("10.0.0.53")},
+		Domains: []string{"corp.example.com"},
+	}
+
+	var buf bytes.Buffer
+	ctx := WithLogger(context.Background(), slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	backend, err := applyLinuxDNS(ctx, runner, "forti0", plan, journal)
+	if err != nil {
+		t.Fatalf("applyLinuxDNS failed: %v", err)
+	}
+	if backend != linuxDNSBackendResolvconf {
+		t.Fatalf("backend = %q, want %q", backend, linuxDNSBackendResolvconf)
+	}
+	if !strings.Contains(buf.String(), "cannot guarantee split-DNS per-domain routing") {
+		t.Fatalf("expected split-DNS fallback warning in injected logger, got %q", buf.String())
+	}
+
+	// Subsequent wake refresh on the same resolvconf backend must not spam duplicate warnings.
+	buf.Reset()
+	if _, err := ensureLinuxDNS(ctx, runner, "forti0", backend, plan, journal); err != nil {
+		t.Fatalf("ensureLinuxDNS failed: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("expected no duplicate warning on ensureLinuxDNS refresh, got %q", buf.String())
 	}
 }

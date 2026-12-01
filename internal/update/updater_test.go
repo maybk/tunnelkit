@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-func TestCheckerApplyDownloadsVerifiesAndApplies(t *testing.T) {
+func TestCheckerDownloadAndInstallDownloadsVerifiesAndApplies(t *testing.T) {
 	payload := []byte("fake-release-archive-payload-for-self-update")
 	sumBytes := sha256.Sum256(payload)
 	expectedSHA := hex.EncodeToString(sumBytes[:])
@@ -64,6 +64,9 @@ func TestCheckerApplyDownloadsVerifiesAndApplies(t *testing.T) {
 		WithAssetURLValidator(func(rawURL, _, _ string) bool {
 			return strings.HasPrefix(rawURL, releaseSrv.URL+"/")
 		}),
+		WithProgressListener(func(p Progress) {
+			stages = append(stages, p.Stage)
+		}),
 		WithApplier(func(_ context.Context, archivePath string, report ProgressFunc) (func() error, error) {
 			report(Progress{Stage: StageInstalling, Percent: 90, Message: "正在解压更新包..."})
 			data, err := os.ReadFile(archivePath)
@@ -78,11 +81,11 @@ func TestCheckerApplyDownloadsVerifiesAndApplies(t *testing.T) {
 		}),
 	)
 
-	restartFn, err := checker.Apply(context.Background(), func(p Progress) {
-		stages = append(stages, p.Stage)
-	})
-	if err != nil {
-		t.Fatalf("Apply failed: %v", err)
+	if _, err := checker.Download(context.Background(), nil); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if err := checker.InstallAndRestart(context.Background()); err != nil {
+		t.Fatalf("InstallAndRestart failed: %v", err)
 	}
 	if !bytes.Equal(appliedArchiveBytes, payload) {
 		t.Fatalf("applied archive content mismatch: got %q, want %q", appliedArchiveBytes, payload)
@@ -93,15 +96,12 @@ func TestCheckerApplyDownloadsVerifiesAndApplies(t *testing.T) {
 	if len(stages) == 0 || stages[len(stages)-1] != StageRestarting {
 		t.Fatalf("expected final stage %q, got stages=%v", StageRestarting, stages)
 	}
-	if err := restartFn(); err != nil {
-		t.Fatalf("restartFn failed: %v", err)
-	}
 	if !restarted.Load() {
 		t.Fatal("expected restartFn to mark restarted=true")
 	}
 }
 
-func TestCheckerApplyRejectsSHA256Mismatch(t *testing.T) {
+func TestCheckerDownloadRejectsSHA256Mismatch(t *testing.T) {
 	payload := []byte("tampered-payload")
 	wrongSHA := strings.Repeat("f", 64)
 
@@ -143,16 +143,16 @@ func TestCheckerApplyRejectsSHA256Mismatch(t *testing.T) {
 		}),
 	)
 
-	_, err := checker.Apply(context.Background(), nil)
-	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
-		t.Fatalf("expected SHA-256 mismatch error, got: %v", err)
+	_, err := checker.Download(context.Background(), nil)
+	if err == nil || !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch, got: %v", err)
 	}
 	if preHookCalledOnFail.Load() {
 		t.Fatal("preUpdateHook should not be called before download and SHA-256 verification succeed")
 	}
 }
 
-func TestCheckerApplyAndRestartHooksAndConcurrency(t *testing.T) {
+func TestCheckerInstallAndRestartHooksAndConcurrency(t *testing.T) {
 	payload := []byte("valid-binary-archive")
 	sumBytes := sha256.Sum256(payload)
 	expectedSHA := hex.EncodeToString(sumBytes[:])
@@ -216,8 +216,11 @@ func TestCheckerApplyAndRestartHooksAndConcurrency(t *testing.T) {
 		}),
 	)
 
-	if err := checker.ApplyAndRestart(context.Background()); err != nil {
-		t.Fatalf("ApplyAndRestart failed: %v", err)
+	if _, err := checker.Download(context.Background(), nil); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if err := checker.InstallAndRestart(context.Background()); err != nil {
+		t.Fatalf("InstallAndRestart failed: %v", err)
 	}
 	if !preHookCalled.Load() {
 		t.Fatal("expected preUpdateHook to be called")
@@ -236,8 +239,11 @@ func TestCheckerApplyAndRestartHooksAndConcurrency(t *testing.T) {
 	checker.mu.Lock()
 	checker.updateDone = make(chan struct{})
 	checker.mu.Unlock()
-	if _, err := checker.Apply(context.Background(), nil); !errors.Is(err, ErrUpdateInProgress) {
-		t.Fatalf("expected ErrUpdateInProgress, got %v", err)
+	if _, err := checker.Download(context.Background(), nil); !errors.Is(err, ErrUpdateInProgress) {
+		t.Fatalf("expected ErrUpdateInProgress from Download, got %v", err)
+	}
+	if err := checker.InstallAndRestart(context.Background()); !errors.Is(err, ErrUpdateInProgress) {
+		t.Fatalf("expected ErrUpdateInProgress from InstallAndRestart, got %v", err)
 	}
 	checker.mu.Lock()
 	checker.updateDone = nil
@@ -249,6 +255,7 @@ func TestCheckerApplyAndRestartHooksAndConcurrency(t *testing.T) {
 		"0.2.0",
 		WithHTTPClient(releaseSrv.Client()),
 		WithReleaseURLs(releaseSrv.URL),
+		WithProxyPrefix(""),
 		WithPlatform("windows", "amd64"),
 		WithAssetURLValidator(func(rawURL, _, _ string) bool {
 			return strings.HasPrefix(rawURL, releaseSrv.URL+"/")
@@ -260,7 +267,10 @@ func TestCheckerApplyAndRestartHooksAndConcurrency(t *testing.T) {
 			abortFinishedCalled.Store(true)
 		}),
 	)
-	if _, err := abortChecker.Apply(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "vpn disconnect failed") {
+	if _, err := abortChecker.Download(context.Background(), nil); err != nil {
+		t.Fatalf("abortChecker.Download failed: %v", err)
+	}
+	if err := abortChecker.InstallAndRestart(context.Background()); err == nil || !strings.Contains(err.Error(), "vpn disconnect failed") {
 		t.Fatalf("expected preUpdate error, got %v", err)
 	}
 	if abortFinishedCalled.Load() {
@@ -268,7 +278,7 @@ func TestCheckerApplyAndRestartHooksAndConcurrency(t *testing.T) {
 	}
 }
 
-func TestCheckerApplyFallsBackToDirectWhenProxyChecksumMismatches(t *testing.T) {
+func TestCheckerDownloadFallsBackToDirectWhenProxyChecksumMismatches(t *testing.T) {
 	validPayload := []byte("authentic-release-archive")
 	sumBytes := sha256.Sum256(validPayload)
 	expectedSHA := hex.EncodeToString(sumBytes[:])
@@ -324,8 +334,11 @@ func TestCheckerApplyFallsBackToDirectWhenProxyChecksumMismatches(t *testing.T) 
 		}),
 	)
 
-	if _, err := checker.Apply(context.Background(), nil); err != nil {
-		t.Fatalf("Apply should succeed by falling back to direct source after proxy checksum mismatch, got: %v", err)
+	if _, err := checker.Download(context.Background(), nil); err != nil {
+		t.Fatalf("Download should succeed by falling back to direct source after proxy checksum mismatch, got: %v", err)
+	}
+	if err := checker.InstallAndRestart(context.Background()); err != nil {
+		t.Fatalf("InstallAndRestart failed: %v", err)
 	}
 	if proxyCalls.Load() != 1 || directCalls.Load() != 1 {
 		t.Fatalf("expected proxy=1 direct=1, got proxy=%d direct=%d", proxyCalls.Load(), directCalls.Load())

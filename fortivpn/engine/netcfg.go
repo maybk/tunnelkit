@@ -21,12 +21,13 @@ func (s *session) applyOrUpdateNetcfg(ctx context.Context, desired netcfg.Desire
 	applied := s.applied
 	s.mu.Unlock()
 
+	netCtx := netcfg.WithLogger(ctx, s.log)
 	if applied == nil {
 		s.log.Info("Setting new routes...")
 		if netcfg.HasEffectiveDNS(desired.DNS) {
 			s.log.Info("Adding VPN nameservers...")
 		}
-		ap, err := netcfg.Apply(ctx, desired, s.opts.journalPath)
+		ap, err := netcfg.Apply(netCtx, desired, s.opts.journalPath)
 		if err != nil {
 			return err
 		}
@@ -36,7 +37,7 @@ func (s *session) applyOrUpdateNetcfg(ctx context.Context, desired netcfg.Desire
 		return nil
 	}
 
-	return applied.Update(ctx, desired)
+	return applied.Update(netCtx, desired)
 }
 
 func (s *session) buildDesiredAndInfo(
@@ -57,7 +58,7 @@ func (s *session) buildDesiredAndInfo(
 
 	excludes := slices.Clone(tunCfg.ExcludeRoutes)
 
-	routes, _, err := netcfg.SanitizeRoutes(
+	routes, err := netcfg.SanitizeRoutes(
 		cfg.Routes,
 		tunCfg.SplitRoutes,
 		cfg.ExtraRoutes,

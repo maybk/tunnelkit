@@ -126,52 +126,6 @@ func (c *Checker) InstallAndRestart(ctx context.Context) error {
 	return err
 }
 
-// Apply 兼容单步入口：下载、校验 SHA-256 并执行平台原地更新，返回重启新进程的函数。
-func (c *Checker) Apply(ctx context.Context, onProgress ProgressFunc) (func() error, error) {
-	dlCtx, err := c.beginUpdateWithDownloadCancel(ctx)
-	if err != nil {
-		return nil, err
-	}
-	prepared := false
-	defer func() { c.finishUpdate(prepared, false) }()
-
-	report := c.makeReporter(onProgress)
-	staged, err := c.ensureStaged(dlCtx, report)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.enterInstall(dlCtx); err != nil {
-		return nil, err
-	}
-	return c.runStagedInstall(ctx, staged, report, &prepared)
-}
-
-// ApplyAndRestart 兼容单步入口：若尚未下载则先下载校验，随后执行安装并重启。
-func (c *Checker) ApplyAndRestart(ctx context.Context) error {
-	dlCtx, err := c.beginUpdateWithDownloadCancel(ctx)
-	if err != nil {
-		return err
-	}
-	prepared, restarting := false, false
-	defer func() { c.finishUpdate(prepared, restarting) }()
-
-	report := c.makeReporter(nil)
-	staged, err := c.ensureStaged(dlCtx, report)
-	if err != nil {
-		return err
-	}
-	if err := c.enterInstall(dlCtx); err != nil {
-		return err
-	}
-	restartFn, err := c.runStagedInstall(ctx, staged, report, &prepared)
-	if err != nil {
-		return err
-	}
-	err = c.invokeRestart(restartFn)
-	restarting = err == nil
-	return err
-}
-
 func (c *Checker) invokeRestart(restartFn func() error) error {
 	if c.restartHandler != nil {
 		return c.restartHandler(restartFn)
@@ -218,20 +172,6 @@ func (c *Checker) beginInstall() (stagedUpdate, error) {
 	c.mu.Unlock()
 	dispatchState(snap, listener)
 	return staged, nil
-}
-
-// enterInstall 将单步更新从可取消下载切换到安装临界区。
-func (c *Checker) enterInstall(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closing || ctx.Err() != nil {
-		return ErrUpdateCancelled
-	}
-	if c.cachedInfo != nil && !c.stagedMatchesLocked(*c.cachedInfo) {
-		return ErrUpdateNotReady
-	}
-	c.installing = true
-	return nil
 }
 
 func (c *Checker) finishUpdate(prepared, restarting bool) State {

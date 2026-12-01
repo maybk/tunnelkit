@@ -54,7 +54,7 @@ func SanitizeRoutes(
 	extraRoutes []netip.Prefix,
 	excludeRoutes []netip.Prefix,
 	gatewayIP netip.Addr,
-) ([]netip.Prefix, bool, error) {
+) ([]netip.Prefix, error) {
 	excluded := make(map[netip.Prefix]struct{}, len(excludeRoutes))
 	for _, ex := range excludeRoutes {
 		if ex.IsValid() && ex.Addr().Is4() {
@@ -119,12 +119,12 @@ func SanitizeRoutes(
 	})
 
 	if len(out) > MaxRoutes {
-		return nil, false, fortivpn.NewError(
+		return nil, fortivpn.NewError(
 			fortivpn.CodeNetcfgFailed,
 			fmt.Sprintf("route count %d exceeds maximum %d", len(out), MaxRoutes),
 		)
 	}
-	return out, false, nil
+	return out, nil
 }
 
 // NeedsGatewayHostRoute reports whether any tunnel route covers the gateway's

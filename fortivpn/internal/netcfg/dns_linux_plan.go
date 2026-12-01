@@ -17,6 +17,10 @@ const (
 )
 
 func applyLinuxDNS(ctx context.Context, run cmdRunner, iface string, plan DNSPlan, journal *Journal) (string, error) {
+	return applyLinuxDNSWithOptions(ctx, run, iface, plan, journal, true)
+}
+
+func applyLinuxDNSWithOptions(ctx context.Context, run cmdRunner, iface string, plan DNSPlan, journal *Journal, warnSplitFallback bool) (string, error) {
 	if !HasEffectiveDNS(plan) {
 		return "", nil
 	}
@@ -29,6 +33,8 @@ func applyLinuxDNS(ctx context.Context, run cmdRunner, iface string, plan DNSPla
 	}
 
 	// 1. Prefer systemd-resolved via resolvectl (per-link DNS + routing domains).
+	// Follow systemd-resolved's recommended ordering: configure default-route and
+	// routing/search domains BEFORE setting DNS servers to avoid transient DNS leaks.
 	entry := JournalEntry{
 		Kind:  KindLinuxDNS,
 		Iface: iface,
@@ -40,19 +46,6 @@ func applyLinuxDNS(ctx context.Context, run cmdRunner, iface string, plan DNSPla
 		if err := journal.Record(entry); err != nil {
 			return "", err
 		}
-		dnsArgs := append([]string{"dns", iface}, servers...)
-		_, dnsErr = run(ctx, "", "resolvectl", dnsArgs...)
-		if dnsErr != nil {
-			if commandDidNotStart(dnsErr) {
-				if err := journal.Remove(entry); err != nil {
-					return "", err
-				}
-			} else {
-				return "", dnsErr
-			}
-		}
-	}
-	if dnsErr == nil {
 		var domainArgs []string
 		switch plan.Mode {
 		case fortivpn.DNSSplit:
@@ -63,9 +56,7 @@ func applyLinuxDNS(ctx context.Context, run cmdRunner, iface string, plan DNSPla
 					domainArgs = append(domainArgs, "~"+trimmed)
 				}
 			}
-			if _, err := run(ctx, "", "resolvectl", "default-route", iface, "false"); err != nil {
-				return "", err
-			}
+			_, dnsErr = run(ctx, "", "resolvectl", "default-route", iface, "false")
 		case fortivpn.DNSFull:
 			domainArgs = []string{"domain", iface, "~."}
 			for _, d := range plan.Domains {
@@ -74,17 +65,30 @@ func applyLinuxDNS(ctx context.Context, run cmdRunner, iface string, plan DNSPla
 					domainArgs = append(domainArgs, trimmed)
 				}
 			}
-			if _, err := run(ctx, "", "resolvectl", "default-route", iface, "true"); err != nil {
-				return "", err
+			_, dnsErr = run(ctx, "", "resolvectl", "default-route", iface, "true")
+		}
+		if dnsErr != nil {
+			if commandDidNotStart(dnsErr) {
+				if err := journal.Remove(entry); err != nil {
+					return "", err
+				}
+			} else {
+				return "", dnsErr
 			}
 		}
-		if len(domainArgs) > 2 {
+		if dnsErr == nil && len(domainArgs) > 2 {
 			if _, err := run(ctx, "", "resolvectl", domainArgs...); err != nil {
 				return "", fmt.Errorf("resolvectl domain %s: %w", iface, err)
 			}
 		}
-		_, _ = run(ctx, "", "resolvectl", "flush-caches")
-		return linuxDNSBackendResolvectl, nil
+		if dnsErr == nil {
+			dnsArgs := append([]string{"dns", iface}, servers...)
+			if _, err := run(ctx, "", "resolvectl", dnsArgs...); err != nil {
+				return "", err
+			}
+			_, _ = run(ctx, "", "resolvectl", "flush-caches")
+			return linuxDNSBackendResolvectl, nil
+		}
 	}
 
 	// 2. Fallback to openresolv / resolvconf if systemd-resolved is unavailable.
@@ -116,6 +120,10 @@ func applyLinuxDNS(ctx context.Context, run cmdRunner, iface string, plan DNSPla
 			err = errors.Join(err, journal.Remove(rcEntry))
 		}
 		return "", fmt.Errorf("linux DNS configuration failed (neither resolvectl nor resolvconf succeeded): %w", err)
+	}
+	if warnSplitFallback && plan.Mode == fortivpn.DNSSplit {
+		loggerFromContext(ctx).Warn("systemd-resolved unavailable; fell back to resolvconf, which cannot guarantee split-DNS per-domain routing",
+			"iface", iface, "domains", plan.Domains)
 	}
 	return linuxDNSBackendResolvconf, nil
 }
@@ -153,13 +161,13 @@ func ensureLinuxDNS(ctx context.Context, run cmdRunner, iface string, backend st
 	}
 	switch backend {
 	case linuxDNSBackendResolvconf:
-		return applyLinuxDNS(ctx, run, iface, plan, journal)
+		return applyLinuxDNSWithOptions(ctx, run, iface, plan, journal, false)
 	default:
 		out, err := run(ctx, "", "resolvectl", "status", iface)
 		if err == nil && linuxResolvectlMatches(out, plan) {
 			return backend, nil
 		}
-		return applyLinuxDNS(ctx, run, iface, plan, journal)
+		return applyLinuxDNSWithOptions(ctx, run, iface, plan, journal, true)
 	}
 }
 

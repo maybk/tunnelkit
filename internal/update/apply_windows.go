@@ -37,7 +37,11 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 	}
 
 	files := []string{"tunnelkit.exe", "tunnelkit-helper.exe", "wintun.dll"}
-	if err := ReplaceFilesWithBackup(stageDir, targetDir, files, 0o755, false); err != nil {
+	if needsWindowsElevation(targetDir) {
+		if elevErr := replaceWindowsFilesElevated(ctx, stageDir, targetDir, files); elevErr != nil {
+			return nil, elevErr
+		}
+	} else if err := ReplaceFilesWithBackup(stageDir, targetDir, files, 0o755, false); err != nil {
 		if errors.Is(err, os.ErrPermission) && !errors.Is(err, ErrRollbackFailed) {
 			if elevErr := replaceWindowsFilesElevated(ctx, stageDir, targetDir, files); elevErr != nil {
 				return nil, elevErr
@@ -52,6 +56,25 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 		return startDetachedProcess(targetExe, targetDir, restartArguments())
 	}
 	return restart, nil
+}
+
+// needsWindowsElevation 在执行多文件替换前快速探测目标目录是否可写，
+// 避免在 Program Files 等只读安装目录触发 2.5s 瞬时锁重试后再弹出 UAC。
+func needsWindowsElevation(targetDir string) bool {
+	return needsWindowsElevationWithProbe(targetDir, os.CreateTemp)
+}
+
+func needsWindowsElevationWithProbe(targetDir string, createTemp func(dir, pattern string) (*os.File, error)) bool {
+	f, err := createTemp(targetDir, ".tunnelkit-write-probe-*")
+	if err != nil {
+		return errors.Is(err, os.ErrPermission)
+	}
+	probePath := f.Name()
+	_ = f.Close()
+	_ = retryReplaceOnTransient(func() error {
+		return removeIfExists(probePath)
+	})
+	return false
 }
 
 func startDetachedProcess(exePath, workDir string, args []string) error {
@@ -91,7 +114,7 @@ func replaceWindowsFilesElevated(ctx context.Context, stageDir, targetDir string
 		expectedSums,
 	)
 	if err := os.WriteFile(scriptPath, []byte(content), 0o700); err != nil {
-		return fmt.Errorf("生成提权更新脚本失败: %w", err)
+		return fmt.Errorf("准备更新脚本失败: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -104,5 +127,5 @@ func replaceWindowsFilesElevated(ctx context.Context, stageDir, targetDir string
 	if _, err := os.Stat(okSentinel); err == nil {
 		return nil
 	}
-	return errors.New("管理员提权替换更新文件失败")
+	return errors.New("管理员授权更新失败")
 }

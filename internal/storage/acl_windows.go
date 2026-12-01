@@ -46,7 +46,23 @@ func RestrictPrivateFile(path string) error {
 		return err
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
+	return applyPrivateDACL(h, path, windows.NO_INHERITANCE)
+}
 
+// RestrictPrivateDir 在支持持久 ACL 的 Windows 卷（如 NTFS）上，通过不跟随重解析点的目录句柄
+// 为目录设置可继承的 Protected DACL（仅授权当前用户、SYSTEM 与 Administrators），
+// 并设置 FILE_ATTRIBUTE_NOT_CONTENT_INDEXED 阻止 Windows Search 索引内部文件；
+// 若目录已具备受保护私有 DACL 则幂等跳过 SetSecurityInfo，避免反复重写子项 ACL。
+func RestrictPrivateDir(path string) error {
+	_ = MarkDataDirNoIndex(path)
+	h, err := openRegularDirHandleNoFollow(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC)
+	if err != nil {
+		if isUnsupportedACLError(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
 	if !volumeSupportsPersistentACLs(h) {
 		return nil
 	}
@@ -54,7 +70,24 @@ func RestrictPrivateFile(path string) error {
 	if err != nil {
 		return err
 	}
+	if isPrivateProtectedDir(h, trusted) {
+		return nil
+	}
+	return applyPrivateDACLWithTrusted(h, path, windows.CONTAINER_INHERIT_ACE|windows.OBJECT_INHERIT_ACE, trusted)
+}
 
+func applyPrivateDACL(h windows.Handle, path string, inheritance uint32) error {
+	if !volumeSupportsPersistentACLs(h) {
+		return nil
+	}
+	trusted, err := trustedPrivateSIDs()
+	if err != nil {
+		return err
+	}
+	return applyPrivateDACLWithTrusted(h, path, inheritance, trusted)
+}
+
+func applyPrivateDACLWithTrusted(h windows.Handle, path string, inheritance uint32, trusted []trustedSIDEntry) error {
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
 	entries := make([]windows.EXPLICIT_ACCESS, 0, len(trusted))
@@ -63,7 +96,7 @@ func RestrictPrivateFile(path string) error {
 		entries = append(entries, windows.EXPLICIT_ACCESS{
 			AccessPermissions: fileAllAccess,
 			AccessMode:        windows.GRANT_ACCESS,
-			Inheritance:       windows.NO_INHERITANCE,
+			Inheritance:       inheritance,
 			Trustee: windows.TRUSTEE{
 				TrusteeForm:  windows.TRUSTEE_IS_SID,
 				TrusteeType:  item.trusteeType,
@@ -86,6 +119,50 @@ func RestrictPrivateFile(path string) error {
 		return mapWindowsPathError("chmod", path, err)
 	}
 	return nil
+}
+
+// isPrivateProtectedDir 仅读取目录自身安全描述符，判断是否已设置 SE_DACL_PROTECTED 且所有允许 ACE 均受信任并可继承。
+func isPrivateProtectedDir(h windows.Handle, trusted []trustedSIDEntry) bool {
+	if len(trusted) == 0 {
+		return false
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil || sd == nil {
+		return false
+	}
+	control, _, err := sd.Control()
+	if err != nil || (control&windows.SE_DACL_PROTECTED) == 0 {
+		return false
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil || dacl.AceCount == 0 {
+		return false
+	}
+	const requiredInherit = uint8(windows.CONTAINER_INHERIT_ACE | windows.OBJECT_INHERIT_ACE)
+	hasCurrentUser := false
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil || ace == nil {
+			return false
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return false
+		}
+		if (ace.Header.AceFlags & requiredInherit) != requiredInherit {
+			return false
+		}
+		if (ace.Mask & fileAllAccess) != fileAllAccess {
+			return false
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)) //nolint:gosec // G103: Win32 ACCESS_ALLOWED_ACE 尾部紧跟变长 SID 结构
+		if !sid.IsValid() || !isTrustedSID(sid, trusted) {
+			return false
+		}
+		if trusted[0].sid.Equals(sid) {
+			hasCurrentUser = true
+		}
+	}
+	return hasCurrentUser
 }
 
 // HasBroadPermissions 检查常规私有文件在 Windows 上是否存在宽权限暴露
@@ -193,6 +270,37 @@ func openRegularHandleNoFollow(path string, access uint32) (windows.Handle, erro
 		return 0, mapWindowsPathError("stat", path, err)
 	}
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+		_ = windows.CloseHandle(h)
+		return 0, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+	}
+	return h, nil
+}
+
+// openRegularDirHandleNoFollow 以不跟随重解析点的方式打开常规目录句柄，拒绝文件与符号链接/挂载点。
+func openRegularDirHandleNoFollow(path string, access uint32) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, mapWindowsPathError("open", path, err)
+	}
+	h, err := windows.CreateFile(
+		p,
+		access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	if err != nil {
+		return 0, mapWindowsPathError("open", path, err)
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return 0, mapWindowsPathError("stat", path, err)
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 ||
+		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		_ = windows.CloseHandle(h)
 		return 0, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
 	}

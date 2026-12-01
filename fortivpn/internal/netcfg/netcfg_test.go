@@ -30,7 +30,7 @@ func TestSanitizeRoutes(t *testing.T) {
 		netip.MustParsePrefix("172.16.0.0/12"),
 	}
 
-	got, _, err := SanitizeRoutes(fortivpn.RouteGateway, gatewayRoutes, extra, exclude, gw)
+	got, err := SanitizeRoutes(fortivpn.RouteGateway, gatewayRoutes, extra, exclude, gw)
 	if err != nil {
 		t.Fatalf("SanitizeRoutes returned unexpected error: %v", err)
 	}

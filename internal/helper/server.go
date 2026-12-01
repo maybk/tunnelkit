@@ -109,6 +109,7 @@ type sessionRunner struct {
 	engineDone   chan struct{}
 	leaseMu      sync.Mutex
 	orphanTimer  *time.Timer
+	orphanEpoch  uint64
 }
 
 func serveListener(ctx context.Context, ln net.Listener, opts Options, logger *slog.Logger) error {
@@ -174,6 +175,7 @@ func serveListener(ctx context.Context, ln net.Listener, opts Options, logger *s
 func (r *sessionRunner) stopOrphanTimer() {
 	r.leaseMu.Lock()
 	defer r.leaseMu.Unlock()
+	r.orphanEpoch++
 	if r.orphanTimer != nil {
 		r.orphanTimer.Stop()
 		r.orphanTimer = nil
@@ -183,16 +185,19 @@ func (r *sessionRunner) stopOrphanTimer() {
 func (r *sessionRunner) scheduleOrphanTimer() {
 	r.leaseMu.Lock()
 	defer r.leaseMu.Unlock()
+	r.orphanEpoch++
+	epoch := r.orphanEpoch
 	if r.orphanTimer != nil {
 		r.orphanTimer.Stop()
 	}
 	r.orphanTimer = time.AfterFunc(r.opts.ClientGrace, func() {
 		r.leaseMu.Lock()
 		defer r.leaseMu.Unlock()
-		if !r.state.HasClient() {
-			r.cancelRun()
-			_ = r.ln.Close()
+		if r.orphanEpoch != epoch || r.state.HasClient() {
+			return
 		}
+		r.cancelRun()
+		_ = r.ln.Close()
 	})
 }
 

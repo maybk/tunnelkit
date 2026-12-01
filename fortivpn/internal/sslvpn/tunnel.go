@@ -87,6 +87,24 @@ func (t *TunnelConn) Buffered() int {
 	return t.br.Buffered()
 }
 
+// HasCompleteBufferedFrame reports whether a complete, header-valid Fortinet PPP
+// frame is already buffered in memory so batch readers can continue without
+// blocking on the underlying TLS connection.
+func (t *TunnelConn) HasCompleteBufferedFrame() bool {
+	if !t.upgradeChecked || t.br.Buffered() < FrameHeaderLen {
+		return false
+	}
+	hdr, err := t.br.Peek(FrameHeaderLen)
+	if err != nil {
+		return false
+	}
+	plen, err := validateHeader(hdr)
+	if err != nil {
+		return false
+	}
+	return t.br.Buffered() >= FrameHeaderLen+plen
+}
+
 // WriteFrame encodes pppFrame with the 6-octet Fortinet header and writes it to the tunnel.
 func (t *TunnelConn) WriteFrame(pppFrame []byte) error {
 	t.writeMu.Lock()

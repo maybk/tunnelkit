@@ -59,12 +59,13 @@ func buildPOSIXFileUpdateWithHelperSync(
 			fmt.Sprintf("actual=${actual%%%% *}; actual=${actual#\\\\}; [ \"$actual\" = %s ] || exit 1", shellQuote(sum)),
 		)
 	}
-	// 3. 校验全部通过后再备份原文件并原子提交。
+	// 3. 校验全部通过后再备份原文件并原子提交；目标已缺失但旧备份仍在时，保护旧备份用于回滚。
 	for i, name := range names {
 		dst := path.Join(targetDir, name)
+		dstQ := shellQuote(dst)
+		oldQ := shellQuote(dst + ".old")
 		lines = append(lines,
-			"rm -f "+shellQuote(dst+".old"),
-			fmt.Sprintf("if [ -e %s ]; then mv %s %s; backed_%d=1; fi", shellQuote(dst), shellQuote(dst), shellQuote(dst+".old"), i),
+			fmt.Sprintf("if [ -e %s ]; then rm -f %s; mv %s %s; backed_%d=1; elif [ -e %s ]; then backed_%d=1; fi", dstQ, oldQ, dstQ, oldQ, i, oldQ, i),
 		)
 	}
 	for i, name := range names {
@@ -107,10 +108,10 @@ func buildMacElevatedUpdateShellCmd(srcAppPath, dstAppPath, backupPath string, e
 		"}",
 		"trap rollback EXIT",
 		"trap 'exit 1' HUP INT TERM",
-		"/bin/rm -rf " + stageQ + " " + bakQ,
+		"/bin/rm -rf " + stageQ,
 		"/usr/bin/ditto " + srcQ + " " + stageQ,
-		"/usr/bin/xattr -dr com.apple.quarantine " + stageQ + " || true",
 		`if [ "$(/usr/bin/id -u)" -eq 0 ]; then /usr/sbin/chown -R 0:0 ` + stageQ + `; fi`,
+		"/usr/bin/xattr -dr com.apple.quarantine " + stageQ + " || true",
 	}
 	// 先完成属主锁定后再校验暂存 .app 内可执行文件 SHA-256，校验通过前不触碰原 .app。
 	for _, rel := range macVerifiedBundleBinaries {
@@ -125,7 +126,7 @@ func buildMacElevatedUpdateShellCmd(srcAppPath, dstAppPath, backupPath string, e
 		)
 	}
 	lines = append(lines,
-		"if [ -e "+dstQ+" ]; then /bin/mv "+dstQ+" "+bakQ+"; backed=1; fi",
+		"if [ -e "+dstQ+" ]; then /bin/rm -rf "+bakQ+"; /bin/mv "+dstQ+" "+bakQ+"; backed=1; elif [ -e "+bakQ+" ]; then backed=1; fi",
 		"installed=1",
 		"/bin/mv "+stageQ+" "+dstQ,
 		"trap - EXIT HUP INT TERM",

@@ -5,10 +5,30 @@ package netcfg
 
 import (
 	"context"
+	"log/slog"
 	"net/netip"
 
 	"tunnelkit/fortivpn"
 )
+
+type loggerContextKey struct{}
+
+// WithLogger attaches an optional structured logger to ctx for host network warnings.
+func WithLogger(ctx context.Context, logger *slog.Logger) context.Context {
+	if logger == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, loggerContextKey{}, logger)
+}
+
+func loggerFromContext(ctx context.Context) *slog.Logger {
+	if ctx != nil {
+		if logger, ok := ctx.Value(loggerContextKey{}).(*slog.Logger); ok && logger != nil {
+			return logger
+		}
+	}
+	return slog.Default()
+}
 
 // MaxRoutes bounds the total number of tunnel routes installed on the host.
 const MaxRoutes = 1024

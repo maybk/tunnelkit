@@ -22,7 +22,7 @@ Vue 前端 -> Wails bindings -> internal/api -> internal/vpn -> internal/helperc
 | [`internal/profile`](../../internal/profile/README.md) | 配置增删改查、字段校验与密码加密存储 | 不感知运行期隧道会话 |
 | [`internal/storage`](../../internal/storage/README.md) | `~/.tunnelkit` 目录布局、私有原子写入与日志尾部脱敏读取 | 不依赖上层业务模型 |
 | [`internal/redact`](../../internal/redact/README.md) | 日志写入与读取共用的凭据脱敏 | 仅依赖标准库，不承担网络拓扑匿名化 |
-| [`internal/update`](../../internal/update/README.md) | 版本更新检查、多源降级、语义化版本比较与三端原子自更新 | 零业务耦合，严格校验发布页域名与安装包 SHA-256 |
+| [`internal/update`](../../internal/update/README.md) | 官方版本检查、镜像下载回退、版本比较与三端原地更新 | 零业务耦合，元数据与校验和仅直连官方源，强校验地址与 SHA-256 |
 | [`fortivpn`](../../fortivpn/README.md) | 纯 Go Fortinet SSL-VPN 协议内核与独立 CLI | 严禁引用 `tunnelkit/internal/**` 或 Wails |
 
 ## 目录结构
@@ -52,7 +52,7 @@ tunnelkit/
 │   ├── profile/               # 配置模型、校验器、持久化与密码库
 │   ├── redact/                # 日志写入与读取共用的凭据脱敏
 │   ├── storage/               # 数据目录路径、原子写入与私有权限保护
-│   ├── update/                # 版本更新检查、多源回退、版本比较与原子自更新
+│   ├── update/                # 官方版本检查、镜像下载回退与三端原地更新
 │   └── vpn/                   # 桌面连接状态机、维护门禁与会话恢复
 ├── assets/
 │   ├── brand/                 # 品牌母版与图标生成参数

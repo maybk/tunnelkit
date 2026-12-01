@@ -3,9 +3,15 @@ package storage
 import (
 	"os"
 	"path/filepath"
-	"runtime"
-	"time"
 )
+
+// EnsurePrivateDir 确保私有目录存在，并将其收紧为仅当前用户可访问（Unix 0700，Windows 可继承 Protected DACL）。
+func EnsurePrivateDir(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	return RestrictPrivateDir(path)
+}
 
 // WriteFile 在目标目录内通过临时文件 + Rename 原子写入文件，并强制应用指定权限。
 func WriteFile(path string, data []byte, perm os.FileMode) error {
@@ -13,8 +19,12 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 }
 
 // WritePrivateFile 以仅当前用户可读写权限原子写入敏感或私有文件：
-// 在临时文件落盘后、原子替换目标前收紧系统文件权限（Unix 0600，Windows NTFS 受保护 DACL）。
+// 先收紧父目录私有权限（使 Windows 临时文件创建瞬间即继承 Protected DACL），
+// 在临时文件落盘后、原子替换目标前再次收紧文件权限（Unix 0600，Windows NTFS 受保护 DACL）。
 func WritePrivateFile(path string, data []byte) error {
+	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
 	return WriteFileWithHook(path, data, 0o600, RestrictPrivateFile)
 }
 
@@ -57,24 +67,10 @@ func WriteFileWithHook(path string, data []byte, perm os.FileMode, beforeRename 
 			return err
 		}
 	}
-	if err := renameWithRetry(tmpPath, path); err != nil {
+	if err := RenameWithRetry(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
+	_ = SyncDir(dir)
 	return nil
-}
-
-func renameWithRetry(src, dst string) error {
-	err := os.Rename(src, dst)
-	if err == nil || runtime.GOOS != "windows" {
-		return err
-	}
-	clearReadOnlyIfRegular(dst)
-	for range 3 {
-		time.Sleep(5 * time.Millisecond)
-		if err = os.Rename(src, dst); err == nil {
-			return nil
-		}
-	}
-	return err
 }

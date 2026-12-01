@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -346,5 +347,83 @@ func TestHelperFlushesFinalEventBeforeMinimalExitGrace(t *testing.T) {
 		}
 		cancel()
 		_ = ln.Close()
+	}
+}
+
+type failOnWriteConn struct {
+	net.Conn
+	failWrite atomic.Bool
+}
+
+func (c *failOnWriteConn) Write(p []byte) (int, error) {
+	if c.failWrite.Load() {
+		return 0, errors.New("simulated IPC write failure")
+	}
+	return c.Conn.Write(p)
+}
+
+func TestHelperWriterFailureArmsOrphanRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	token, err := ipc.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newSessionState(0)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	r := &sessionRunner{
+		runCtx:     runCtx,
+		cancelRun:  cancelRun,
+		ln:         ln,
+		opts:       Options{TokenSHA256: ipc.HashToken(token), ClientGrace: 60 * time.Millisecond},
+		state:      state,
+		engineDone: make(chan struct{}),
+	}
+	r.started.Store(true)
+
+	serverRaw, clientRaw := net.Pipe()
+	defer clientRaw.Close()
+	wrappedServer := &failOnWriteConn{Conn: serverRaw}
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		r.handleClient(ipc.NewConn(wrappedServer))
+	}()
+
+	clientConn := ipc.NewConn(clientRaw)
+	if err := clientConn.Send(ipc.TypeHello, 1, ipc.HelloData{
+		Protocol: ipc.ProtocolVersion,
+		Token:    token,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env, err := clientConn.ReadEnvelope()
+	if err != nil || env.Type != ipc.TypeWelcome {
+		t.Fatalf("expected welcome, got env=%+v err=%v", env, err)
+	}
+
+	// Simulate an IPC write failure while handleClient is still blocked in ReadEnvelope;
+	// writeEvents must close the connection without pre-clearing the client so
+	// handleClient.defer still arms orphan recovery and cancels runCtx.
+	wrappedServer.failWrite.Store(true)
+	state.OnEvent(fortivpn.Event{Phase: fortivpn.PhaseReconnecting})
+
+	select {
+	case <-handled:
+	case <-time.After(time.Second):
+		t.Fatal("handleClient did not exit after writer failure closed IPC connection")
+	}
+	select {
+	case <-runCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("orphan recovery timer was bypassed after writer failure")
 	}
 }

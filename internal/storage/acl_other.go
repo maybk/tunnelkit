@@ -18,6 +18,33 @@ func RestrictPrivateFile(path string) error {
 	return closeErr
 }
 
+// RestrictPrivateDir 将类 Unix 常规目录权限收紧至 0700，拒绝符号链接与非目录。
+func RestrictPrivateDir(path string) error {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+		return &os.PathError{Op: "chmod", Path: path, Err: os.ErrInvalid}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(linfo, info) || !info.IsDir() {
+		return &os.PathError{Op: "chmod", Path: path, Err: os.ErrInvalid}
+	}
+	if info.Mode().Perm() == 0o700 {
+		return nil
+	}
+	return f.Chmod(0o700)
+}
+
 // HasBroadPermissions 检查类 Unix 常规私有文件是否向当前用户以外的主体暴露了读写执行权限。
 func HasBroadPermissions(path string) bool {
 	info, err := os.Lstat(path)
@@ -26,5 +53,3 @@ func HasBroadPermissions(path string) bool {
 	}
 	return (info.Mode().Perm() & 0o077) != 0
 }
-
-func clearReadOnlyIfRegular(string) {}

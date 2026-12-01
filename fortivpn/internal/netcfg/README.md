@@ -20,6 +20,8 @@
 - `netcfg_unsupported.go`：不支持平台入口。
 - `plan.go`：路由清洗去重、排除网段差集计算、默认路由拆分、会话期路由差量与配置步骤规划。
 - `journal.go`：写前恢复日志（`netcfg-journal.json`）原子持久化、LIFO 逆序回滚及失败条目保留重试。
+- `journal_fs_other.go`：类 Unix 平台 WAL 父目录刷盘与良性错误容错。
+- `journal_fs_windows.go`：Windows 平台 WAL 持久替换与瞬时锁退避重试。
 - `journal_codec.go`：版本化日志编解码与旧数组格式兼容。
 - `journal_validation.go`：校验恢复条目数量上限与平台资源键白名单。
 - `journal_import.go`：校验旧恢复数据的平台资源范围，去重合并到受保护 WAL 后再执行恢复。

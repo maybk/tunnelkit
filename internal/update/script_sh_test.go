@@ -171,10 +171,17 @@ func TestBuildMacElevatedUpdateShellCmdSuccessAndRollback(t *testing.T) {
 		}
 	}
 	chownIdx := strings.Index(script, "/usr/sbin/chown -R 0:0")
+	xattrIdx := strings.Index(script, "/usr/bin/xattr -dr com.apple.quarantine")
 	shasumIdx := strings.Index(script, "/usr/bin/shasum -a 256")
 	mvDstIdx := strings.Index(script, "/bin/mv '/Applications/TunnelKit.app' '/Applications/TunnelKit.app.bak'")
-	if chownIdx <= 0 || shasumIdx <= chownIdx || mvDstIdx <= shasumIdx {
-		t.Fatalf("expected chown -> shasum -> move order, got chown=%d shasum=%d mv=%d", chownIdx, shasumIdx, mvDstIdx)
+	if chownIdx <= 0 || xattrIdx <= chownIdx || shasumIdx <= xattrIdx || mvDstIdx <= shasumIdx {
+		t.Fatalf("expected chown -> xattr -> shasum -> move order, got chown=%d xattr=%d shasum=%d mv=%d", chownIdx, xattrIdx, shasumIdx, mvDstIdx)
+	}
+	if !strings.Contains(script, "elif [ -e '/Applications/TunnelKit.app.bak' ]; then backed=1; fi") {
+		t.Fatalf("expected macOS elevated script to preserve orphan .bak when dst is missing, got:\n%s", script)
+	}
+	if strings.Contains(script, "\n/bin/rm -rf '/Applications/TunnelKit.app.bak'\n/usr/bin/ditto") {
+		t.Fatalf("macOS elevated script must not unconditionally delete .bak before ditto:\n%s", script)
 	}
 	if _, err := os.Stat("/bin/sh"); err == nil {
 		if out, err := exec.Command("/bin/sh", "-n", "-c", script).CombinedOutput(); err != nil {

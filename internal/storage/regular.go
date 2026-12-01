@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 )
 
@@ -39,11 +40,17 @@ func ReadOpenRegularFileBounded(f RegularFile, maxBytes int64) ([]byte, os.FileI
 	if info.Size() > maxBytes {
 		return nil, nil, fmt.Errorf("%w: %w", os.ErrInvalid, ErrFileTooLarge)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	readLimit := maxBytes
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	data, err := io.ReadAll(io.LimitReader(f, readLimit))
 	if err != nil {
+		clear(data)
 		return nil, nil, err
 	}
 	if int64(len(data)) > maxBytes {
+		clear(data)
 		return nil, nil, fmt.Errorf("%w: %w", os.ErrInvalid, ErrFileTooLarge)
 	}
 	return data, info, nil
@@ -72,6 +79,7 @@ func ReadRegularFileBounded(path string, maxBytes int64) ([]byte, os.FileInfo, e
 	}
 	closed = true
 	if err := f.Close(); err != nil {
+		clear(data)
 		return nil, nil, err
 	}
 	return data, finfo, nil

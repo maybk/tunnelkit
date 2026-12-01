@@ -247,3 +247,52 @@ func TestUnixUplinkChangeRefreshesHostRouteWithSameGatewayIP(t *testing.T) {
 		t.Fatalf("unexpected journal after uplink refresh: %+v", entries)
 	}
 }
+
+func TestUnixUpdateRetainsFailedObsoleteRouteRemovalForClose(t *testing.T) {
+	oldRoute := netip.MustParsePrefix("10.10.0.0/16")
+	newRoute := netip.MustParsePrefix("10.20.0.0/16")
+	removeErr := errors.New("temporary route delete failure")
+	failDelete := true
+	var closeDeleted []netip.Prefix
+
+	journal := NewJournal(filepath.Join(t.TempDir(), "journal.json"))
+	a := &unixApplied{
+		journal:      journal,
+		desired:      NormalizeDesired(Desired{Iface: "utun7", Routes: []netip.Prefix{oldRoute}}),
+		tunnelRoutes: []netip.Prefix{oldRoute},
+		ops: unixPlatformOps{
+			addTunnelRoute: func(context.Context, cmdRunner, netip.Prefix, string) (bool, error) {
+				return true, nil
+			},
+			deleteTunnelRoute: func(_ context.Context, _ cmdRunner, p netip.Prefix, _ string) error {
+				if failDelete && p == oldRoute {
+					return removeErr
+				}
+				closeDeleted = append(closeDeleted, p)
+				return nil
+			},
+		},
+	}
+
+	next := NormalizeDesired(Desired{Iface: "utun7", Routes: []netip.Prefix{newRoute}})
+	if err := a.Update(context.Background(), next); !errors.Is(err, removeErr) {
+		t.Fatalf("expected Update to surface obsolete route removal error, got %v", err)
+	}
+
+	failDelete = false
+	if err := a.Close(context.Background()); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	var sawOld, sawNew bool
+	for _, p := range closeDeleted {
+		if p == oldRoute {
+			sawOld = true
+		}
+		if p == newRoute {
+			sawNew = true
+		}
+	}
+	if !sawOld || !sawNew {
+		t.Fatalf("Close did not retry obsolete route and clean new route: deleted=%v", closeDeleted)
+	}
+}

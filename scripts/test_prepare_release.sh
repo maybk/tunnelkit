@@ -31,7 +31,12 @@ cat > "$tmp_dir/CHANGELOG.md" <<'EOF'
 - 初始发布说明。
 EOF
 
-bash "$prepare_script" --root "$tmp_dir" --date "2026-10-26" --skip-wails >/dev/null
+output="$(bash "$prepare_script" --root "$tmp_dir" --date "2026-10-26")"
+grep -Fq 'git commit -m "chore(release): v0.2.2" -- build/config.yml CHANGELOG.md' <<<"$output"
+if grep -Fq 'git commit -am' <<<"$output"; then
+  echo "prepare_release.sh must scope git commit to build/config.yml and CHANGELOG.md" >&2
+  exit 1
+fi
 
 grep -Fq 'version: "0.2.2"' "$tmp_dir/build/config.yml"
 grep -Fq '## [0.2.3] - 未发布' "$tmp_dir/CHANGELOG.md"

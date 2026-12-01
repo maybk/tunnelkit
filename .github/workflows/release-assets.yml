@@ -633,7 +633,7 @@ jobs:
             fi
           done
           rpm_scripts="$(rpm -qp --scripts "dist/tunnelkit-$APP_VERSION-linux-amd64.rpm")"
-          for required_script in "postinstall scriptlet" "preuninstall scriptlet" "/usr/bin/tunnelkit-helper install" "/usr/libexec/tunnelkit/tunnelkit-helper uninstall"; do
+          for required_script in "postinstall scriptlet" "preuninstall scriptlet" "postuninstall scriptlet" "/usr/bin/tunnelkit-helper install" "/usr/libexec/tunnelkit/tunnelkit-helper uninstall"; do
             if ! grep -Fq "$required_script" <<<"$rpm_scripts"; then
               echo "rpm package is missing scriptlet fragment: $required_script" >&2
               exit 1
@@ -841,7 +841,7 @@ jobs:
             fi
           done
           rpm_scripts="$(rpm -qp --scripts "dist/tunnelkit-$APP_VERSION-linux-arm64.rpm")"
-          for required_script in "postinstall scriptlet" "preuninstall scriptlet" "/usr/bin/tunnelkit-helper install" "/usr/libexec/tunnelkit/tunnelkit-helper uninstall"; do
+          for required_script in "postinstall scriptlet" "preuninstall scriptlet" "postuninstall scriptlet" "/usr/bin/tunnelkit-helper install" "/usr/libexec/tunnelkit/tunnelkit-helper uninstall"; do
             if ! grep -Fq "$required_script" <<<"$rpm_scripts"; then
               echo "rpm package is missing scriptlet fragment: $required_script" >&2
               exit 1

@@ -4,7 +4,6 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target_version=""
 release_date="$(date '+%Y-%m-%d')"
-skip_wails=false
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -16,12 +15,8 @@ while [ "$#" -gt 0 ]; do
       release_date="$2"
       shift 2
       ;;
-    --skip-wails)
-      skip_wails=true
-      shift
-      ;;
     -h|--help)
-      echo "Usage: $0 [version] [--date YYYY-MM-DD] [--root <dir>] [--skip-wails]"
+      echo "Usage: $0 [version] [--date YYYY-MM-DD] [--root <dir>]"
       exit 0
       ;;
     *)
@@ -105,7 +100,7 @@ cat <<EOF
 Prepared release v${target_version} (${release_date}), next pending version: ${next_version}
 
 Next steps:
-  git commit -am "chore(release): v${target_version}"
+  git commit -m "chore(release): v${target_version}" -- build/config.yml CHANGELOG.md
   git tag -a "v${target_version}" -m "TunnelKit v${target_version}"
   git push --atomic origin main "v${target_version}"
 EOF

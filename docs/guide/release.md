@@ -123,7 +123,7 @@ wails3 task linux:create:rpm
 3. 提交版本变更、创建附注标签并原子推送 `main` 与标签：
    ```bash
    version="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' build/config.yml | head -n 1)"
-   git commit -am "chore(release): v$version"
+   git commit -m "chore(release): v$version" -- build/config.yml CHANGELOG.md
    git tag -a "v$version" -m "TunnelKit v$version"
    git push --atomic origin main "v$version"
    ```

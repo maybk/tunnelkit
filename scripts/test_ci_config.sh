@@ -145,12 +145,21 @@ fi
 macos_verify_script="$repo_root/scripts/verify_macos_bundle.sh"
 if [ ! -f "$macos_verify_script" ] ||
   ! grep -Fq 'Print :LSMinimumSystemVersion' "$macos_verify_script" ||
+  ! grep -Fq 'expected_arch_set=' "$macos_verify_script" ||
+  ! grep -Fq '[ "$actual_arch_set" != "$expected_arch_set" ]' "$macos_verify_script" ||
   ! grep -Fq 'vtool -arch' "$macos_verify_script" ||
   [ "$(grep -Fc 'bash scripts/verify_macos_bundle.sh' "$release_assets_workflow")" -ne 3 ]; then
-  echo "scripts/verify_macos_bundle.sh must verify Info.plist and binary target version via vtool and be invoked in all 3 macOS release jobs" >&2
+  echo "scripts/verify_macos_bundle.sh must verify Info.plist, exact Mach-O architecture set, and binary target version via vtool in all 3 macOS release jobs" >&2
   exit 1
 fi
 bash -n "$macos_verify_script"
+
+if grep -Fq 'git commit -am' "$repo_root/scripts/prepare_release.sh" "$repo_root/docs/guide/release.md" ||
+  ! grep -Fq -- '-- build/config.yml CHANGELOG.md' "$repo_root/scripts/prepare_release.sh" ||
+  ! grep -Fq -- '-- build/config.yml CHANGELOG.md' "$repo_root/docs/guide/release.md"; then
+  echo "release preparation script and guide must scope git commit to build/config.yml and CHANGELOG.md" >&2
+  exit 1
+fi
 
 if grep -Eq 'MACOSX_DEPLOYMENT_TARGET|mmacosx-version-min=' "$release_assets_workflow"; then
   echo "release-assets.yml must not duplicate hardcoded MACOSX_DEPLOYMENT_TARGET or -mmacosx-version-min (managed by Taskfile.yml)" >&2
@@ -447,7 +456,8 @@ for required_nfpm in \
   'iproute2' \
   'iproute' \
   'postinstall: "./build/linux/nfpm/scripts/postinstall.sh"' \
-  'preremove: "./build/linux/nfpm/scripts/preremove.sh"'; do
+  'preremove: "./build/linux/nfpm/scripts/preremove.sh"' \
+  'postremove: "./build/linux/nfpm/scripts/postremove.sh"'; do
   if ! grep -Fq "$required_nfpm" "$nfpm_config"; then
     echo "build/linux/nfpm/nfpm.yaml is missing required deb/rpm metadata: $required_nfpm"
     exit 1
@@ -460,15 +470,21 @@ fi
 
 for nfpm_script in \
   "$repo_root/build/linux/nfpm/scripts/postinstall.sh" \
-  "$repo_root/build/linux/nfpm/scripts/preremove.sh"; do
+  "$repo_root/build/linux/nfpm/scripts/preremove.sh" \
+  "$repo_root/build/linux/nfpm/scripts/postremove.sh"; do
   sh -n "$nfpm_script"
 done
 if ! grep -Fq 'upgrade|deconfigure|failed-upgrade|[1-9]*) exit 0 ;;' "$repo_root/build/linux/nfpm/scripts/preremove.sh"; then
   echo "build/linux/nfpm/scripts/preremove.sh must match multi-digit RPM upgrade counts via [1-9]*" >&2
   exit 1
 fi
+if ! grep -Fq 'upgrade|failed-upgrade|abort-install|abort-upgrade|disappear|[1-9]*) exit 0 ;;' "$repo_root/build/linux/nfpm/scripts/postremove.sh" ||
+  ! grep -Fq 'update-desktop-database' "$repo_root/build/linux/nfpm/scripts/postremove.sh" ||
+  ! grep -Fq 'gtk-update-icon-cache' "$repo_root/build/linux/nfpm/scripts/postremove.sh"; then
+  echo "build/linux/nfpm/scripts/postremove.sh must skip upgrades and refresh desktop/icon caches on full removal" >&2
+  exit 1
+fi
 test ! -e "$repo_root/build/linux/nfpm/scripts/preinstall.sh"
-test ! -e "$repo_root/build/linux/nfpm/scripts/postremove.sh"
 bash -n "$repo_root/build/linux/appimage/build.sh"
 if grep -Fq 'mv "${APP_NAME}*.AppImage"' "$repo_root/build/linux/appimage/build.sh"; then
   echo "build/linux/appimage/build.sh must not quote the glob wildcard when renaming AppImage" >&2

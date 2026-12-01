@@ -51,21 +51,32 @@ version_le() {
 }
 
 plist_path="$bundle_path/Contents/Info.plist"
+if [ ! -f "$plist_path" ]; then
+  echo "Missing Info.plist: $plist_path" >&2
+  exit 1
+fi
 plist_min="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$plist_path")"
 if [ "$plist_min" != "$expected_plist_min" ]; then
   echo "$plist_path unexpected LSMinimumSystemVersion: ${plist_min:-<missing>} (want: $expected_plist_min)" >&2
   exit 1
 fi
 
+expected_arch_set="$(printf '%s\n' "${expected_archs[@]}" | sort -u)"
+
 for bin_name in tunnelkit tunnelkit-helper; do
   bin_path="$bundle_path/Contents/MacOS/$bin_name"
-  test -x "$bin_path"
+  if [ ! -x "$bin_path" ]; then
+    echo "Missing executable binary: $bin_path" >&2
+    exit 1
+  fi
   actual_archs="$(lipo -archs "$bin_path")"
+  actual_arch_set="$(tr ' ' '\n' <<<"$actual_archs" | sed '/^$/d' | sort -u)"
+  if [ "$actual_arch_set" != "$expected_arch_set" ]; then
+    echo "$bin_path unexpected architectures: $actual_archs (want: ${expected_archs[*]})" >&2
+    exit 1
+  fi
+
   for expected_arch in "${expected_archs[@]}"; do
-    if [[ " $actual_archs " != *" $expected_arch "* ]]; then
-      echo "$bin_path is missing $expected_arch (actual: $actual_archs)" >&2
-      exit 1
-    fi
     minos="$(vtool -arch "$expected_arch" -show-build "$bin_path" | awk '$1 == "minos" { print $2; exit }')"
     if [[ ! "$minos" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
       echo "$bin_path ($expected_arch) missing or invalid Mach-O minos: ${minos:-<missing>}" >&2

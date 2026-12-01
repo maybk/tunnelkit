@@ -54,7 +54,7 @@ func (s *Service) startEventStream(conn Conn, ticket helperclient.Ticket, initia
 				s.mu.RUnlock()
 				if current && logFile != nil {
 					s.logMu.Lock()
-					_, err := logFile.WriteString(msg.LogLine)
+					_, err := logFile.WriteString(storage.Redact(msg.LogLine))
 					s.logMu.Unlock()
 					if err != nil {
 						slog.Warn("写入连接日志失败", "error", err)

@@ -122,7 +122,7 @@ func (c *Client) AuthenticateSAML(ctx context.Context, promptFn func(ctx context
 	reqURL := c.baseURL() + PathSAMLAuthID + "?id=" + url.QueryEscape(samlID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return "", fortivpn.WrapError(fortivpn.CodeAuthFailed, "failed to create SAML auth_id request", err)
+		return "", fortivpn.WrapError(fortivpn.CodeAuthFailed, "failed to create SAML auth_id request", sanitizeTransportError(err))
 	}
 	c.setCommonHeaders(req)
 

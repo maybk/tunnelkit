@@ -107,14 +107,14 @@ func (c *Client) Logout(ctx context.Context, cookie string) error {
 
 	req, err := http.NewRequestWithContext(logoutCtx, http.MethodGet, c.baseURL()+PathLogout, nil)
 	if err != nil {
-		return err
+		return sanitizeTransportError(err)
 	}
 	c.setCommonHeaders(req)
 	req.Header.Set("Cookie", CookieName+"="+cookie)
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return err
+		return sanitizeTransportError(err)
 	}
 	_ = resp.Body.Close()
 	return nil
@@ -123,7 +123,7 @@ func (c *Client) Logout(ctx context.Context, cookie string) error {
 func (c *Client) postLogin(ctx context.Context, form string) (LoginResult, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL()+PathLoginCheck, strings.NewReader(form))
 	if err != nil {
-		return LoginResult{}, "", fortivpn.WrapError(fortivpn.CodeGatewayUnreachable, "failed to create login request", err)
+		return LoginResult{}, "", fortivpn.WrapError(fortivpn.CodeGatewayUnreachable, "failed to create login request", sanitizeTransportError(err))
 	}
 	c.setCommonHeaders(req)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

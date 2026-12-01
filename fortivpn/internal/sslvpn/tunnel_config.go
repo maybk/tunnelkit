@@ -29,7 +29,7 @@ type TunnelConfig struct {
 func (c *Client) FetchTunnelConfig(ctx context.Context, cookie string) (TunnelConfig, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+PathConfigXML, nil)
 	if err != nil {
-		return TunnelConfig{}, fortivpn.WrapError(fortivpn.CodeGatewayUnreachable, "failed to create tunnel config request", err)
+		return TunnelConfig{}, fortivpn.WrapError(fortivpn.CodeGatewayUnreachable, "failed to create tunnel config request", sanitizeTransportError(err))
 	}
 	c.setCommonHeaders(req)
 	req.Header.Set("Cookie", CookieName+"="+cookie)
@@ -73,7 +73,7 @@ func (c *Client) FetchTunnelConfig(ctx context.Context, cookie string) (TunnelCo
 func (c *Client) fetchLegacyConfig(ctx context.Context, cookie string) (TunnelConfig, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+PathConfigLegacy, nil)
 	if err != nil {
-		return TunnelConfig{}, err
+		return TunnelConfig{}, sanitizeTransportError(err)
 	}
 	c.setCommonHeaders(req)
 	req.Header.Set("Cookie", CookieName+"="+cookie)

@@ -466,3 +466,46 @@ func TestConnectHelperMissingAndCancelWriteLifecycleLog(t *testing.T) {
 		t.Fatalf("expected cancellation entry in log, got %+v (err=%v)", view, err)
 	}
 }
+
+func TestEventStreamLogLinePersistedRedactedOnDisk(t *testing.T) {
+	conn := newFakeConn()
+	l := &fakeLauncher{
+		launchFn: func(_ context.Context, req helperclient.LaunchRequest) (Conn, helperclient.Ticket, error) {
+			ticket := helperclient.Ticket{
+				Endpoint:    "pipe-log-redact",
+				Token:       "tok-log-redact",
+				ProfileID:   req.ProfileID,
+				ProfileName: req.ProfileName,
+				StartedAt:   time.Now().Format(time.RFC3339),
+			}
+			conn.eventsCh <- helperclient.Message{
+				LogLine: "2026-01-01 00:00:00 ERROR Get \"https://vpn.example.com:443/remote/saml/auth_id?id=audit-saml-id\": password=audit-pw\n",
+			}
+			conn.sendEvent(fortivpn.Event{
+				Phase: fortivpn.PhaseConnected,
+				Info:  &fortivpn.TunnelInfo{LocalIP: "10.212.0.30"},
+			})
+			return conn, ticket, nil
+		},
+	}
+	svc, prof := setupTestService(t, l)
+
+	if err := svc.Connect(context.Background(), prof.ID); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := svc.Disconnect(context.Background()); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+
+	raw, err := os.ReadFile(storage.LogPath(svc.rootDir, prof.ID))
+	if err != nil {
+		t.Fatalf("ReadFile raw log: %v", err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "audit-saml-id") || strings.Contains(text, "audit-pw") {
+		t.Fatalf("raw log file on disk leaked sensitive values:\n%s", text)
+	}
+	if !strings.Contains(text, "/remote/saml/auth_id?id=[REDACTED]") {
+		t.Fatalf("expected redacted SAML auth_id entry on disk, got:\n%s", text)
+	}
+}

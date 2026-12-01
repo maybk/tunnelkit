@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -189,6 +190,7 @@ func (c *Client) classifyTransportError(err error) error {
 	if err == nil {
 		return nil
 	}
+	err = sanitizeTransportError(err)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
@@ -196,6 +198,51 @@ func (c *Client) classifyTransportError(err error) error {
 		return fe
 	}
 	return fortivpn.WrapError(fortivpn.CodeGatewayUnreachable, err.Error(), err)
+}
+
+// sanitizeTransportError strips query strings, fragments, and userinfo from any
+// *url.Error so transient HTTP errors never expose SAML session IDs or URI credentials.
+func sanitizeTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		return &url.Error{
+			Op:  ue.Op,
+			URL: sanitizeErrorURL(ue.URL),
+			Err: sanitizeTransportError(ue.Err),
+		}
+	}
+	return err
+}
+
+func sanitizeErrorURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil {
+		u.User = nil
+		u.RawQuery = ""
+		u.ForceQuery = false
+		u.Fragment = ""
+		u.RawFragment = ""
+		return u.String()
+	}
+	cleaned := raw
+	if idx := strings.IndexAny(cleaned, "?#"); idx >= 0 {
+		cleaned = cleaned[:idx]
+	}
+	if schemeEnd := strings.Index(cleaned, "://"); schemeEnd >= 0 {
+		rest := cleaned[schemeEnd+3:]
+		authority, suffix, hasSlash := strings.Cut(rest, "/")
+		if _, hostPart, hasUserInfo := strings.CutLast(authority, "@"); hasUserInfo {
+			cleaned = cleaned[:schemeEnd+3] + hostPart
+			if hasSlash {
+				cleaned += "/" + suffix
+			}
+		}
+	}
+	return cleaned
 }
 
 func (c *Client) setCommonHeaders(req *http.Request) {

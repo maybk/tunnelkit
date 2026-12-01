@@ -13,6 +13,8 @@ var (
 	assignment   = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:password|passwd|passphrase|credential|secret|token|cookie|otp|pinentry|authorization|api[_-]?key)[a-z0-9_.-]*)["']?\s*[=:]\s*`)
 	nextField    = regexp.MustCompile(`^["']?[a-zA-Z0-9_.-]+["']?[ \t]*[=:]`)
 	uriCreds     = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@"'<>]+:[^\s/@"'<>]*)@`)
+	samlAuthPath = regexp.MustCompile(`(?i)/remote/saml/auth_id\?((?:\[REDACTED\]|[^\s"'<>#\\,;)\]}])+)`)
+	samlIDParam  = regexp.MustCompile(`(?i)(^|&)(id=)([^&]+)`)
 	authScheme   = regexp.MustCompile(`(?i)\b(Bearer|Basic)[ \t]+([^\s"',;\]\}\\\(\)<>]+)`)
 )
 
@@ -20,7 +22,7 @@ var (
 func Key(name string) bool { return sensitiveKey.MatchString(name) }
 
 // Text 遮蔽带引号/空白的键值、JSON 属性、完整认证/Cookie 头、URI 内嵌凭据、
-// 独立 Bearer/Basic 令牌及三端用户主目录路径中的操作系统用户名。
+// SAML 换票查询参数、独立 Bearer/Basic 令牌及三端用户主目录路径中的操作系统用户名。
 // 无法确定值边界时遮蔽本行剩余内容，避免只删除凭据的第一个词。
 func Text(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -52,6 +54,7 @@ func Text(text string) string {
 		text = text[end:]
 	}
 	res := redactURICredentials(out.String())
+	res = redactSAMLAuthID(res)
 	res = redactAuthSchemeTokens(res)
 	return UserPaths(res)
 }
@@ -61,6 +64,63 @@ func redactURICredentials(text string) string {
 		return text
 	}
 	return uriCreds.ReplaceAllString(text, "${1}"+marker+"@")
+}
+
+func redactSAMLAuthID(text string) string {
+	if !strings.Contains(text, "?") {
+		return text
+	}
+	matches := samlAuthPath.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var out strings.Builder
+	cursor := 0
+	for _, m := range matches {
+		queryStart, queryEnd := m[2], m[3]
+		query := text[queryStart:queryEnd]
+		redacted := redactSAMLQueryIDs(query)
+		if redacted == query {
+			continue
+		}
+		if out.Cap() == 0 {
+			out.Grow(len(text))
+		}
+		out.WriteString(text[cursor:queryStart])
+		out.WriteString(redacted)
+		cursor = queryEnd
+	}
+	if cursor == 0 {
+		return text
+	}
+	out.WriteString(text[cursor:])
+	return out.String()
+}
+
+func redactSAMLQueryIDs(query string) string {
+	matches := samlIDParam.FindAllStringSubmatchIndex(query, -1)
+	if len(matches) == 0 {
+		return query
+	}
+	var out strings.Builder
+	cursor := 0
+	for _, m := range matches {
+		valStart, valEnd := m[6], m[7]
+		if query[valStart:valEnd] == marker {
+			continue
+		}
+		if out.Cap() == 0 {
+			out.Grow(len(query))
+		}
+		out.WriteString(query[cursor:valStart])
+		out.WriteString(marker)
+		cursor = valEnd
+	}
+	if cursor == 0 {
+		return query
+	}
+	out.WriteString(query[cursor:])
+	return out.String()
 }
 
 func redactAuthSchemeTokens(text string) string {

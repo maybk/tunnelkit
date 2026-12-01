@@ -3,11 +3,13 @@ package sslvpn_test
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -136,4 +138,107 @@ func TestSAMLCompletionWaitsForPromptCleanup(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("SAML cleanup did not finish")
 	}
+}
+
+func TestSAMLAuthIDTransportErrorSanitizesSessionID(t *testing.T) {
+	const secretID = "audit-saml-session-secret"
+
+	assertSanitized := func(t *testing.T, err error) {
+		t.Helper()
+		for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+			msg := cur.Error()
+			if strings.Contains(msg, secretID) || strings.Contains(msg, "?id=") {
+				t.Fatalf("SAML session ID leaked in error chain: %q", msg)
+			}
+		}
+		if !strings.Contains(err.Error(), sslvpn.PathSAMLAuthID) {
+			t.Fatalf("expected error to retain endpoint path for diagnostics, got: %q", err.Error())
+		}
+	}
+
+	t.Run("connection_drop", func(t *testing.T) {
+		c := newAuthenticationTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == sslvpn.PathSAMLAuthID {
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}))
+		c.SAMLListenAddr = "127.0.0.1:0"
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		_, err := c.AuthenticateSAML(ctx, func(context.Context, fortivpn.Prompt) (string, error) {
+			return secretID, nil
+		})
+		if err == nil {
+			t.Fatal("expected SAML auth_id transport error")
+		}
+		if !fortivpn.IsCode(err, fortivpn.CodeGatewayUnreachable) {
+			t.Fatalf("unexpected error code: %v", err)
+		}
+		assertSanitized(t, err)
+	})
+
+	t.Run("context_canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		c := newAuthenticationTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == sslvpn.PathSAMLAuthID {
+				cancel()
+				<-r.Context().Done()
+			}
+		}))
+		c.SAMLListenAddr = "127.0.0.1:0"
+
+		_, err := c.AuthenticateSAML(ctx, func(context.Context, fortivpn.Prompt) (string, error) {
+			return secretID, nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected Canceled, got %v", err)
+		}
+		assertSanitized(t, err)
+	})
+
+	t.Run("deadline_exceeded", func(t *testing.T) {
+		block := make(chan struct{})
+		t.Cleanup(func() { close(block) })
+		reached := make(chan struct{}, 1)
+
+		c := newAuthenticationTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == sslvpn.PathSAMLAuthID {
+				select {
+				case reached <- struct{}{}:
+				default:
+				}
+				select {
+				case <-block:
+				case <-r.Context().Done():
+				}
+			}
+		}))
+		c.SAMLListenAddr = "127.0.0.1:0"
+
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+
+		_, err := c.AuthenticateSAML(ctx, func(context.Context, fortivpn.Prompt) (string, error) {
+			return secretID, nil
+		})
+		select {
+		case <-reached:
+		default:
+			t.Fatal("request timed out before reaching SAML auth_id endpoint")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded, got %v", err)
+		}
+		assertSanitized(t, err)
+	})
 }

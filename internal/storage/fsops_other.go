@@ -5,7 +5,6 @@ package storage
 import (
 	"errors"
 	"os"
-	"runtime"
 	"syscall"
 )
 
@@ -29,44 +28,10 @@ func SyncDir(dir string) error {
 	return closeErr
 }
 
-// MarkDataDirNoIndex 在 macOS/Linux 数据目录放置对应索引器排除标记，阻止桌面索引器扫描本地配置、凭据与日志。
-func MarkDataDirNoIndex(dir string) error {
-	var markerName string
-	switch runtime.GOOS {
-	case "darwin":
-		markerName = ".metadata_never_index"
-	case "linux":
-		markerName = ".trackerignore"
-	default:
-		return nil
-	}
-	linfo, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
-		return &os.PathError{Op: "open", Path: dir, Err: os.ErrInvalid}
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	rinfo, err := root.Stat(".")
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(linfo, rinfo) || !rinfo.IsDir() {
-		return &os.PathError{Op: "open", Path: dir, Err: os.ErrInvalid}
-	}
-	f, err := root.OpenFile(markerName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return f.Close()
+// MarkDataDirNoIndex 在类 Unix 平台为空操作：数据目录为隐藏路径（~/.tunnelkit），
+// 主流桌面索引器均默认跳过隐藏目录，无需写入占位标记文件。
+func MarkDataDirNoIndex(string) error {
+	return nil
 }
 
 func isIgnorableDirSyncError(err error) bool {

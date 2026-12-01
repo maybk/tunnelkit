@@ -148,6 +148,30 @@ tasks:
       - task: frontend:dist:ensure
       - go vet ./...
       - cmd: |
+          for target in darwin/arm64 windows/amd64 windows/arm64 linux/amd64 linux/arm64; do
+            if [ "$target" = "{{OS}}/{{ARCH}}" ]; then
+              continue
+            fi
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            printf '==> go vet (%s/%s)\n' "$goos" "$goarch"
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go vet \
+              ./fortivpn/... \
+              ./internal/api/... \
+              ./internal/privilege/... \
+              ./internal/ipc/... \
+              ./internal/update/... \
+              ./internal/credentials/... \
+              ./internal/storage/... \
+              ./internal/redact/... \
+              ./internal/profile/... \
+              ./internal/helper/... \
+              ./internal/helperclient/... \
+              ./internal/vpn/... \
+              ./cmd/tunnelkit-helper
+          done
+        silent: true
+      - cmd: |
           if command -v golangci-lint >/dev/null 2>&1 && golangci-lint version 2>/dev/null | grep -Eq '(^|[[:space:]v])2\.'; then
             printf '==> golangci-lint run\n'
             golangci-lint run

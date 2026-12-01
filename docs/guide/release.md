@@ -108,7 +108,7 @@ wails3 task linux:create:rpm
   - `SHA256SUMS.txt`
 - Release 说明由 `render_release_notes.sh` 生成，展示更新内容、系统版本与常用安装包（Windows Setup、macOS Apple Silicon/Intel DMG、Linux DEB/RPM）下载徽章；通用包、便携包与 `SHA256SUMS.txt` 位于底部 `Assets`。
 - 正式版与 Rolling 均先生成并自校验 `SHA256SUMS.txt`，再上传至草稿 Release 验收全部 14 个资产后公开（Rolling 先在临时草稿验收完整再替换线上预发布）；正式版公开后自动清理指向该提交或其祖先的 Rolling 预发布与标签。
-- 所有第三方 GitHub Actions 均锁定到完整 40 位 commit SHA，并由 Dependabot 按周分组更新。
+- 所有第三方 GitHub Actions 均锁定到完整 40 位 commit SHA，并由 Dependabot 按周分组更新（含 7 天冷却期）。
 
 ## 发布新版本
 

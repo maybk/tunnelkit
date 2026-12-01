@@ -33,62 +33,66 @@ func applyLinuxDNSWithOptions(ctx context.Context, run cmdRunner, iface string, 
 	}
 
 	// 1. Prefer systemd-resolved via resolvectl (per-link DNS + routing domains).
-	// Follow systemd-resolved's recommended ordering: configure default-route and
-	// routing/search domains BEFORE setting DNS servers to avoid transient DNS leaks.
+	// Follow systemd-resolved's RESOLVED-VPNS.md ordering: disable per-link DoT/DNSSEC
+	// best-effort, then configure routing/search domains and default-route BEFORE
+	// setting DNS servers to avoid transient DNS leaks or strict DoT/DNSSEC failures.
 	entry := JournalEntry{
 		Kind:  KindLinuxDNS,
 		Iface: iface,
 		Key:   linuxDNSBackendResolvectl,
 	}
 	// Probe without mutation: installed resolvectl may have no running resolver service.
-	_, dnsErr := run(ctx, "", "resolvectl", "status", iface)
-	if dnsErr == nil {
+	if _, probeErr := run(ctx, "", "resolvectl", "status", iface); probeErr == nil {
 		if err := journal.Record(entry); err != nil {
 			return "", err
 		}
-		var domainArgs []string
+		var (
+			domainArgs      []string
+			defaultRouteVal string
+		)
 		switch plan.Mode {
 		case fortivpn.DNSSplit:
 			domainArgs = []string{"domain", iface}
 			for _, d := range plan.Domains {
-				trimmed := strings.TrimPrefix(strings.TrimSpace(d), ".")
+				trimmed := strings.Trim(strings.TrimSpace(d), ".")
 				if trimmed != "" {
 					domainArgs = append(domainArgs, "~"+trimmed)
 				}
 			}
-			_, dnsErr = run(ctx, "", "resolvectl", "default-route", iface, "false")
+			defaultRouteVal = "false"
 		case fortivpn.DNSFull:
 			domainArgs = []string{"domain", iface, "~."}
 			for _, d := range plan.Domains {
-				trimmed := strings.TrimPrefix(strings.TrimSpace(d), ".")
+				trimmed := strings.Trim(strings.TrimSpace(d), ".")
 				if trimmed != "" {
 					domainArgs = append(domainArgs, trimmed)
 				}
 			}
-			_, dnsErr = run(ctx, "", "resolvectl", "default-route", iface, "true")
+			defaultRouteVal = "true"
 		}
-		if dnsErr != nil {
-			if commandDidNotStart(dnsErr) {
-				if err := journal.Remove(entry); err != nil {
-					return "", err
-				}
-			} else {
-				return "", dnsErr
-			}
-		}
-		if dnsErr == nil && len(domainArgs) > 2 {
+
+		// Best-effort: global DNSOverTLS=yes or DNSSEC=yes can break unsigned port-53
+		// corporate resolvers. Older systemd builds without these subcommands are
+		// tolerated; `resolvectl revert` restores link defaults on disconnect.
+		_, _ = run(ctx, "", "resolvectl", "dnsovertls", iface, "no")
+		_, _ = run(ctx, "", "resolvectl", "dnssec", iface, "no")
+
+		if len(domainArgs) > 2 {
 			if _, err := run(ctx, "", "resolvectl", domainArgs...); err != nil {
 				return "", fmt.Errorf("resolvectl domain %s: %w", iface, err)
 			}
 		}
-		if dnsErr == nil {
-			dnsArgs := append([]string{"dns", iface}, servers...)
-			if _, err := run(ctx, "", "resolvectl", dnsArgs...); err != nil {
-				return "", err
+		if defaultRouteVal != "" {
+			if _, err := run(ctx, "", "resolvectl", "default-route", iface, defaultRouteVal); err != nil {
+				return "", fmt.Errorf("resolvectl default-route %s %s: %w", iface, defaultRouteVal, err)
 			}
-			_, _ = run(ctx, "", "resolvectl", "flush-caches")
-			return linuxDNSBackendResolvectl, nil
 		}
+		dnsArgs := append([]string{"dns", iface}, servers...)
+		if _, err := run(ctx, "", "resolvectl", dnsArgs...); err != nil {
+			return "", fmt.Errorf("resolvectl dns %s: %w", iface, err)
+		}
+		_, _ = run(ctx, "", "resolvectl", "flush-caches")
+		return linuxDNSBackendResolvectl, nil
 	}
 
 	// 2. Fallback to openresolv / resolvconf if systemd-resolved is unavailable.
@@ -182,7 +186,7 @@ func linuxResolvectlMatches(out string, plan DNSPlan) bool {
 		return strings.Contains(out, "~.")
 	case fortivpn.DNSSplit:
 		for _, d := range plan.Domains {
-			trimmed := strings.TrimPrefix(strings.TrimSpace(d), ".")
+			trimmed := strings.Trim(strings.TrimSpace(d), ".")
 			if trimmed != "" && !strings.Contains(out, "~"+trimmed) {
 				return false
 			}

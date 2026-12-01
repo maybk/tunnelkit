@@ -87,3 +87,38 @@ func TestLinuxDNSUnavailableServiceFallsBackWithoutPendingMutation(t *testing.T)
 		t.Fatal("unavailable service left a mutation that was never attempted", err)
 	}
 }
+
+func TestLinuxDNSToleratesUnsupportedDoTAndDNSSECSubcommands(t *testing.T) {
+	j := NewJournal(filepath.Join(t.TempDir(), "journal.json"))
+	var order []string
+	runner := func(_ context.Context, _ string, name string, args ...string) (string, error) {
+		if name == "resolvectl" && len(args) > 0 {
+			order = append(order, args[0])
+			if args[0] == "dnsovertls" || args[0] == "dnssec" {
+				return "Unknown operation", errors.New("exit status 1")
+			}
+		}
+		return "", nil
+	}
+	plan := DNSPlan{
+		Mode:    fortivpn.DNSSplit,
+		Servers: []netip.Addr{netip.MustParseAddr("10.0.0.53")},
+		Domains: []string{".corp.example.com."},
+	}
+	backend, err := applyLinuxDNS(context.Background(), runner, "forti0", plan, j)
+	if err != nil {
+		t.Fatalf("applyLinuxDNS must tolerate unsupported dnsovertls/dnssec subcommands: %v", err)
+	}
+	if backend != linuxDNSBackendResolvectl {
+		t.Fatalf("backend = %q, want %q", backend, linuxDNSBackendResolvectl)
+	}
+	wantOrder := []string{"status", "dnsovertls", "dnssec", "domain", "default-route", "dns", "flush-caches"}
+	if len(order) != len(wantOrder) {
+		t.Fatalf("resolvectl order = %v, want %v", order, wantOrder)
+	}
+	for i := range wantOrder {
+		if order[i] != wantOrder[i] {
+			t.Fatalf("resolvectl order[%d] = %q, want %q (full: %v)", i, order[i], wantOrder[i], order)
+		}
+	}
+}

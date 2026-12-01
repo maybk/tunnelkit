@@ -289,6 +289,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           wails3 task common:update:build-assets
           wails3 task windows:build:amd64
 
@@ -307,6 +308,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           if ((go env GOARCH) -ne "amd64") {
             throw "Expected native amd64 Go toolchain on windows-latest, got: $(go env GOARCH)"
           }
@@ -317,6 +319,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Path "dist" -Force | Out-Null
           $stageDir = Join-Path $env:RUNNER_TEMP "tunnelkit-windows-amd64"
           if (Test-Path -LiteralPath $stageDir) {
@@ -338,6 +341,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             $nsisDir = "${env:ProgramFiles(x86)}\NSIS"
             if (-not (Test-Path -LiteralPath (Join-Path $nsisDir "makensis.exe"))) {
@@ -414,6 +418,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           wails3 task common:update:build-assets
           wails3 task windows:build:arm64
 
@@ -432,6 +437,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           if ((go env GOARCH) -ne "arm64") {
             throw "Expected native arm64 Go toolchain on windows-11-arm, got: $(go env GOARCH)"
           }
@@ -442,6 +448,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Path "dist" -Force | Out-Null
           $stageDir = Join-Path $env:RUNNER_TEMP "tunnelkit-windows-arm64"
           if (Test-Path -LiteralPath $stageDir) {
@@ -463,6 +470,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             $nsisDir = "${env:ProgramFiles(x86)}\NSIS"
             if (-not (Test-Path -LiteralPath (Join-Path $nsisDir "makensis.exe"))) {

@@ -15,7 +15,7 @@
 - `dns_linux_plan.go`：Linux `resolvectl` / `resolvconf` DNS 配置、唤醒核验与回退。
 - `orchestrator_unix_plan.go`：macOS / Linux 共享会话编排、切网路由刷新、DNS 核验与回滚。
 - `netcfg_windows.go`：Windows 原生网络配置入口与 `winipcfg` 适配器实现。
-- `netcfg_windows_plan.go`：Windows 网络会话应用、差量更新、唤醒核验、关闭与 WAL 回滚编排。
+- `netcfg_windows_plan.go`：Windows 网络会话应用、差量更新、NRPT 分流规则规划、唤醒核验与 WAL 回滚编排。
 - `dns_windows.go`：Windows 接口 DNS 配置、注册表 NRPT 域名分流策略与缓存刷新。
 - `netcfg_unsupported.go`：不支持平台入口。
 - `plan.go`：路由清洗去重、排除网段差集计算、默认路由拆分、会话期路由差量与配置步骤规划。

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"testing"
 )
@@ -123,24 +122,15 @@ func TestUnixRestrictPrivateDirSyncAndNoIndex(t *testing.T) {
 		t.Fatal("EIO must not be ignored")
 	}
 
-	// MarkDataDirNoIndex 写入与幂等性、符号链接拒绝
+	// MarkDataDirNoIndex 在类 Unix 平台为空操作，不写入多余占位标记文件。
 	if err := MarkDataDirNoIndex(privateDir); err != nil {
 		t.Fatalf("MarkDataDirNoIndex failed: %v", err)
 	}
-	if err := MarkDataDirNoIndex(privateDir); err != nil {
-		t.Fatalf("idempotent MarkDataDirNoIndex failed: %v", err)
+	entries, err := os.ReadDir(privateDir)
+	if err != nil {
+		t.Fatalf("ReadDir(privateDir): %v", err)
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		if _, err := os.Stat(filepath.Join(privateDir, ".metadata_never_index")); err != nil {
-			t.Fatalf("expected .metadata_never_index on darwin: %v", err)
-		}
-	case "linux":
-		if _, err := os.Stat(filepath.Join(privateDir, ".trackerignore")); err != nil {
-			t.Fatalf("expected .trackerignore on linux: %v", err)
-		}
-	}
-	if err := MarkDataDirNoIndex(linkDir); !errors.Is(err, os.ErrInvalid) {
-		t.Fatalf("MarkDataDirNoIndex(symlink) = %v, want os.ErrInvalid", err)
+	if len(entries) != 0 {
+		t.Fatalf("MarkDataDirNoIndex must not create marker files on Unix, got %d entries", len(entries))
 	}
 }

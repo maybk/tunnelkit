@@ -130,34 +130,33 @@ func TestPrepareStorageEmptyDirNoIndexWriteAndInitializedDirTightens(t *testing.
 		if info.Mode().Perm() != 0o700 {
 			t.Fatalf("PrepareStorage did not tighten root dir perm: got %04o, want 0700", info.Mode().Perm())
 		}
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		if _, err := os.Stat(filepath.Join(root, ".metadata_never_index")); err != nil {
-			t.Fatalf("expected .metadata_never_index on darwin: %v", err)
-		}
-	case "linux":
-		if _, err := os.Stat(filepath.Join(root, ".trackerignore")); err != nil {
-			t.Fatalf("expected .trackerignore on linux: %v", err)
+		for _, marker := range []string{".metadata_never_index", ".trackerignore"} {
+			if _, err := os.Lstat(filepath.Join(root, marker)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected Unix no-index marker %s: stat err = %v", marker, err)
+			}
 		}
 	}
 }
 
-func TestPatchSettingsMarksFreshDataDirNoIndex(t *testing.T) {
-	root := t.TempDir()
+func TestPatchSettingsInitializesFreshDataDir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "fresh")
 	store := NewStore(root)
 	theme := "dark"
 	if _, err := store.PatchSettings(SettingsPatch{Theme: &theme}); err != nil {
 		t.Fatalf("PatchSettings failed: %v", err)
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		if _, err := os.Stat(filepath.Join(root, ".metadata_never_index")); err != nil {
-			t.Fatalf("expected .metadata_never_index after PatchSettings on darwin: %v", err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(root)
+		if err != nil {
+			t.Fatal(err)
 		}
-	case "linux":
-		if _, err := os.Stat(filepath.Join(root, ".trackerignore")); err != nil {
-			t.Fatalf("expected .trackerignore after PatchSettings on linux: %v", err)
+		if info.Mode().Perm() != 0o700 {
+			t.Fatalf("PatchSettings data dir perm = %04o, want 0700", info.Mode().Perm())
+		}
+		for _, marker := range []string{".metadata_never_index", ".trackerignore"} {
+			if _, err := os.Lstat(filepath.Join(root, marker)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected Unix no-index marker %s after PatchSettings: stat err = %v", marker, err)
+			}
 		}
 	}
 }

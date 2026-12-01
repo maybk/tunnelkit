@@ -281,6 +281,26 @@ if [ ! -f "$windows_helper_smoke" ] ||
   exit 1
 fi
 
+pwsh_inline_count="$(awk '
+  /^[[:space:]]*shell:[[:space:]]*pwsh[[:space:]]*$/ { in_pwsh = 1; next }
+  in_pwsh && /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ { count++; in_pwsh = 0; next }
+  { in_pwsh = 0 }
+  END { print count + 0 }
+' "$release_assets_workflow")"
+pwsh_stop_count="$(grep -Fc '$ErrorActionPreference = "Stop"' "$release_assets_workflow")"
+pwsh_native_count="$(grep -Fc '$PSNativeCommandUseErrorActionPreference = $true' "$release_assets_workflow")"
+if [ "$pwsh_inline_count" -eq 0 ] || [ "$pwsh_stop_count" -ne "$pwsh_inline_count" ] || [ "$pwsh_native_count" -ne "$pwsh_inline_count" ]; then
+  echo "every inline shell: pwsh block in release-assets.yml must set both ErrorActionPreference=Stop and PSNativeCommandUseErrorActionPreference=\$true (inline=${pwsh_inline_count}, stop=${pwsh_stop_count}, native=${pwsh_native_count})" >&2
+  exit 1
+fi
+for ps_script in "$windows_wintun_setup" "$windows_helper_smoke"; do
+  if ! grep -Fq '$ErrorActionPreference = "Stop"' "$ps_script" ||
+    ! grep -Fq '$PSNativeCommandUseErrorActionPreference = $true' "$ps_script"; then
+    echo "${ps_script#"$repo_root/"} must set both ErrorActionPreference=Stop and PSNativeCommandUseErrorActionPreference=\$true" >&2
+    exit 1
+  fi
+done
+
 windows_taskfile="$repo_root/build/windows/Taskfile.yml"
 if [ ! -f "$windows_taskfile" ] ||
   [ "$(grep -Fc 'makensis -INPUTCHARSET UTF8' "$windows_taskfile")" -ne 2 ] ||
@@ -443,6 +463,10 @@ for nfpm_script in \
   "$repo_root/build/linux/nfpm/scripts/preremove.sh"; do
   sh -n "$nfpm_script"
 done
+if ! grep -Fq 'upgrade|deconfigure|failed-upgrade|[1-9]*) exit 0 ;;' "$repo_root/build/linux/nfpm/scripts/preremove.sh"; then
+  echo "build/linux/nfpm/scripts/preremove.sh must match multi-digit RPM upgrade counts via [1-9]*" >&2
+  exit 1
+fi
 test ! -e "$repo_root/build/linux/nfpm/scripts/preinstall.sh"
 test ! -e "$repo_root/build/linux/nfpm/scripts/postremove.sh"
 bash -n "$repo_root/build/linux/appimage/build.sh"
@@ -459,7 +483,7 @@ if ! grep -Fq 'Exec=tunnelkit %u' "$repo_root/build/linux/desktop" ||
   exit 1
 fi
 
-if ! grep -Fq 'for target in darwin/arm64 windows/amd64 windows/arm64; do' "$ci_workflow" ||
+if ! grep -Fq 'for target in darwin/arm64 windows/amd64 windows/arm64 linux/arm64; do' "$ci_workflow" ||
   ! grep -Fq 'GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go vet' "$ci_workflow" ||
   ! grep -Fq "git ls-files -z '*.go' | xargs -0 gofmt -l" "$ci_workflow" ||
   ! grep -Fq 'pnpm --dir frontend run check' "$ci_workflow" ||
@@ -534,6 +558,36 @@ if ! grep -Fq 'task: check:frontend' <<<"$check_task_block" ||
   echo "Taskfile.yml must expose check:frontend and check:go, compose check from both, and ensure frontend/dist via an internal helper before standalone Go checks" >&2
   exit 1
 fi
+
+ci_go_vet_block="$(awk '
+  /^      - name: Check Go formatting and static analysis$/ { flag = 1; next }
+  flag && /^      - name:/ { exit }
+  flag { print }
+' "$ci_workflow")"
+if ! grep -Fq 'for target in darwin/arm64 windows/amd64 windows/arm64 linux/arm64; do' <<<"$ci_go_vet_block" ||
+  ! grep -Fq 'GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go vet' <<<"$ci_go_vet_block" ||
+  ! grep -Fq 'for target in darwin/arm64 windows/amd64 windows/arm64 linux/amd64 linux/arm64; do' <<<"$lint_go_block" ||
+  ! grep -Fq 'GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go vet' <<<"$lint_go_block"; then
+  echo "ci.yml and Taskfile.yml lint:go must run cross-platform CGO_ENABLED=0 go vet across macOS, Windows, and Linux targets" >&2
+  exit 1
+fi
+for cross_pkg in ./fortivpn/... ./cmd/tunnelkit-helper; do
+  if ! grep -Fq "$cross_pkg" <<<"$ci_go_vet_block" || ! grep -Fq "$cross_pkg" <<<"$lint_go_block"; then
+    echo "cross-platform go vet in ci.yml and Taskfile.yml must include $cross_pkg" >&2
+    exit 1
+  fi
+done
+for internal_dir in "$repo_root"/internal/*/; do
+  pkg_name="$(basename "$internal_dir")"
+  if [ "$pkg_name" = "app" ]; then
+    continue
+  fi
+  cross_pkg="./internal/${pkg_name}/..."
+  if ! grep -Fq "$cross_pkg" <<<"$ci_go_vet_block" || ! grep -Fq "$cross_pkg" <<<"$lint_go_block"; then
+    echo "cross-platform go vet in ci.yml and Taskfile.yml must include $cross_pkg" >&2
+    exit 1
+  fi
+done
 
 for versioned_workflow in "$release_workflow" "$rolling_workflow"; do
   if ! grep -Fq 'in_info=($1=="info:")' "$versioned_workflow"; then
@@ -614,10 +668,12 @@ fi
 if [ ! -f "$dependabot_config" ] ||
   ! grep -Fq 'package-ecosystem: "github-actions"' "$dependabot_config" ||
   ! grep -Fq 'interval: "weekly"' "$dependabot_config" ||
+  ! grep -Fq 'cooldown:' "$dependabot_config" ||
+  ! grep -Fq 'default-days: 7' "$dependabot_config" ||
   ! grep -Fq 'groups:' "$dependabot_config" ||
   ! grep -Fq 'github-actions:' "$dependabot_config" ||
   ! grep -Fq -- '- "*"' "$dependabot_config"; then
-  echo "Dependabot must group reviewed weekly updates for pinned GitHub Actions"
+  echo "Dependabot must group reviewed weekly updates with a 7-day cooldown for pinned GitHub Actions"
   exit 1
 fi
 

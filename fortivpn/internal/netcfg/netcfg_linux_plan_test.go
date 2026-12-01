@@ -78,7 +78,7 @@ func TestLinuxApplyUpdateAndRollbackWithResolvectl(t *testing.T) {
 	}
 
 	var sawAddrFlush, sawAddr, sawLinkUp, sawTunnelAdd, sawHostRouteAdd, sawResolvectlSplit, sawResolvectlFull, sawResolvectlRevert, sawHostRouteDel bool
-	firstDefaultRouteIdx, firstDomainIdx, firstDNSIdx := -1, -1, -1
+	firstDoTIdx, firstDNSSECIdx, firstDomainIdx, firstDefaultRouteIdx, firstDNSIdx := -1, -1, -1, -1, -1
 	for i, c := range calls {
 		switch {
 		case c.name == "ip" && c.args == "-4 addr flush dev forti0":
@@ -91,14 +91,22 @@ func TestLinuxApplyUpdateAndRollbackWithResolvectl(t *testing.T) {
 			sawTunnelAdd = true
 		case c.name == "ip" && c.args == "-4 route add 198.51.100.10/32 via 192.168.1.1 dev eth0":
 			sawHostRouteAdd = true
-		case c.name == "resolvectl" && c.args == "default-route forti0 false":
-			if firstDefaultRouteIdx < 0 {
-				firstDefaultRouteIdx = i
+		case c.name == "resolvectl" && c.args == "dnsovertls forti0 no":
+			if firstDoTIdx < 0 {
+				firstDoTIdx = i
+			}
+		case c.name == "resolvectl" && c.args == "dnssec forti0 no":
+			if firstDNSSECIdx < 0 {
+				firstDNSSECIdx = i
 			}
 		case c.name == "resolvectl" && c.args == "domain forti0 ~corp.example.com":
 			sawResolvectlSplit = true
 			if firstDomainIdx < 0 {
 				firstDomainIdx = i
+			}
+		case c.name == "resolvectl" && c.args == "default-route forti0 false":
+			if firstDefaultRouteIdx < 0 {
+				firstDefaultRouteIdx = i
 			}
 		case c.name == "resolvectl" && c.args == "dns forti0 10.0.0.53":
 			if firstDNSIdx < 0 {
@@ -112,9 +120,10 @@ func TestLinuxApplyUpdateAndRollbackWithResolvectl(t *testing.T) {
 			sawHostRouteDel = true
 		}
 	}
-	if firstDefaultRouteIdx < 0 || firstDomainIdx < 0 || firstDNSIdx < 0 || !(firstDefaultRouteIdx < firstDomainIdx && firstDomainIdx < firstDNSIdx) {
-		t.Fatalf("expected resolvectl ordering default-route -> domain -> dns, got indices %d/%d/%d",
-			firstDefaultRouteIdx, firstDomainIdx, firstDNSIdx)
+	if firstDoTIdx < 0 || firstDNSSECIdx < 0 || firstDomainIdx < 0 || firstDefaultRouteIdx < 0 || firstDNSIdx < 0 ||
+		!(firstDoTIdx < firstDNSSECIdx && firstDNSSECIdx < firstDomainIdx && firstDomainIdx < firstDefaultRouteIdx && firstDefaultRouteIdx < firstDNSIdx) {
+		t.Fatalf("expected resolvectl ordering dnsovertls -> dnssec -> domain -> default-route -> dns, got indices %d/%d/%d/%d/%d",
+			firstDoTIdx, firstDNSSECIdx, firstDomainIdx, firstDefaultRouteIdx, firstDNSIdx)
 	}
 	if !sawAddrFlush || !sawAddr || !sawLinkUp || !sawTunnelAdd || !sawHostRouteAdd || !sawResolvectlSplit || !sawResolvectlFull || !sawResolvectlRevert || !sawHostRouteDel {
 		t.Fatalf("missing expected Linux commands: flush=%v addr=%v link=%v tunnelAdd=%v hostAdd=%v split=%v full=%v revert=%v hostDel=%v",

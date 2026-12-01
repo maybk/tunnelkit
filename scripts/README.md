@@ -21,7 +21,7 @@
 ## 开发规范
 
 - **单一版本源**：版本号权威来源固定为 `build/config.yml` 的 `info.version`；未明确执行正式发布前，`CHANGELOG.md` 顶部必须保持 `## [X.Y.Z] - 未发布` 标题。
-- **脚本健壮性**：所有 Shell 脚本须开启 `set -euo pipefail`，测试脚本使用 `mktemp -d` 并在 `EXIT` trap 中清理临时目录，不污染工作区。
+- **脚本健壮性**：Shell 脚本须开启 `set -euo pipefail`，PowerShell 脚本须同时启用 `$ErrorActionPreference = "Stop"` 与 `$PSNativeCommandUseErrorActionPreference = $true`；测试脚本使用 `mktemp -d` 并在 `EXIT` trap 中清理临时目录，不污染工作区。
 
 ## 验证
 

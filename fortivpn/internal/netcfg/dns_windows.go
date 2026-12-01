@@ -93,42 +93,38 @@ func writeWindowsNRPT(plan DNSPlan) error {
 		return err
 	}
 
-	servers := make([]string, 0, len(plan.Servers))
-	for _, s := range plan.Servers {
-		if s.IsValid() && !s.IsUnspecified() {
-			servers = append(servers, s.String())
-		}
-	}
-	serverList := strings.Join(servers, ";")
-
-	names := make([]string, 0, len(plan.Domains)*2)
-	for _, d := range plan.Domains {
-		trimmed := strings.TrimSpace(strings.TrimPrefix(d, "."))
-		if trimmed != "" {
-			names = append(names, "."+trimmed, trimmed)
-		}
-	}
-	if len(names) == 0 {
+	rules := buildWindowsNRPTRules(plan)
+	if len(rules) == 0 {
 		return nil
 	}
 
-	subkeyPath := nrptPolicyBaseKey + `\` + nrptRulePrefix + "0"
+	for _, rule := range rules {
+		if err := writeWindowsNRPTRule(rule); err != nil {
+			_ = clearWindowsNRPT()
+			return err
+		}
+	}
+	return nil
+}
+
+func writeWindowsNRPTRule(rule windowsNRPTRule) error {
+	subkeyPath := nrptPolicyBaseKey + `\` + rule.subkeyName
 	key, _, err := registry.CreateKey(registry.LOCAL_MACHINE, subkeyPath, registry.SET_VALUE)
 	if err != nil {
-		return fmt.Errorf("create NRPT registry key: %w", err)
+		return fmt.Errorf("create NRPT registry key %s: %w", rule.subkeyName, err)
 	}
 	defer key.Close()
 
-	if err := key.SetDWordValue("Version", 2); err != nil {
+	if err := key.SetDWordValue("Version", rule.version); err != nil {
 		return err
 	}
-	if err := key.SetDWordValue("ConfigOptions", 8); err != nil {
+	if err := key.SetDWordValue("ConfigOptions", rule.configOptions); err != nil {
 		return err
 	}
-	if err := key.SetStringValue("GenericDNSServers", serverList); err != nil {
+	if err := key.SetStringValue("GenericDNSServers", rule.servers); err != nil {
 		return err
 	}
-	if err := key.SetStringsValue("Name", names); err != nil {
+	if err := key.SetStringsValue("Name", rule.names); err != nil {
 		return err
 	}
 	return nil

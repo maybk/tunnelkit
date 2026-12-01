@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
 
 $archiveName = "wintun-0.14.1.zip"
 $archiveUrl = "https://www.wintun.net/builds/$archiveName"

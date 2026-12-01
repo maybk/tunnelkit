@@ -4,13 +4,78 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 
 	"tunnelkit/fortivpn"
 )
 
-const nrptRulePrefix = "TunnelKit-"
+const (
+	nrptRulePrefix = "TunnelKit-"
+	// Microsoft [MS-GPNRPT] Section 2.2.2.3 specifies Version MUST be 1.
+	nrptPolicyVersion = 1
+	// DNS_CONFIG_FLAG_GENERIC_DNS_SERVERS (0x8) routes matching namespaces to GenericDNSServers.
+	nrptConfigGenericDNS = 8
+	// Windows NRPT enforces a maximum of 50 namespace entries per rule subkey.
+	nrptMaxDomainsPerRule = 50
+)
+
+type windowsNRPTRule struct {
+	subkeyName    string
+	version       uint32
+	configOptions uint32
+	servers       string
+	names         []string
+}
+
+// buildWindowsNRPTRules constructs the ordered NRPT registry rules for a split-DNS
+// plan: valid DNS servers joined with semicolons, normalized/deduplicated domains
+// expanded to suffix (".example.com") + apex ("example.com"), and split into chunks
+// respecting Windows NRPT's 50-namespace-per-rule limit.
+func buildWindowsNRPTRules(plan DNSPlan) []windowsNRPTRule {
+	servers := make([]string, 0, len(plan.Servers))
+	for _, s := range plan.Servers {
+		if s.IsValid() && !s.IsUnspecified() {
+			servers = append(servers, s.String())
+		}
+	}
+	if len(servers) == 0 {
+		return nil
+	}
+	serverList := strings.Join(servers, ";")
+
+	names := make([]string, 0, len(plan.Domains)*2)
+	seen := make(map[string]struct{}, len(plan.Domains))
+	for _, d := range plan.Domains {
+		trimmed := strings.Trim(strings.TrimSpace(d), ".")
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		names = append(names, "."+key, key)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+
+	rules := make([]windowsNRPTRule, 0, (len(names)+nrptMaxDomainsPerRule-1)/nrptMaxDomainsPerRule)
+	for start, idx := 0, 0; start < len(names); start, idx = start+nrptMaxDomainsPerRule, idx+1 {
+		end := min(start+nrptMaxDomainsPerRule, len(names))
+		rules = append(rules, windowsNRPTRule{
+			subkeyName:    nrptRulePrefix + strconv.Itoa(idx),
+			version:       nrptPolicyVersion,
+			configOptions: nrptConfigGenericDNS,
+			servers:       serverList,
+			names:         names[start:end],
+		})
+	}
+	return rules
+}
 
 type windowsAdapterOps interface {
 	lookupGatewayRoute(gateway netip.Addr, skipLUID uint64, skipExistingHostRoute bool) (Snapshot, error)

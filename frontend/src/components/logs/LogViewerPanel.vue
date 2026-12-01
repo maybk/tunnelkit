@@ -16,9 +16,20 @@ const props = defineProps<{
 const logsStore = useLogsStore()
 const vpnStore = useVpnStore()
 const autoRefresh = computed(() => isProfileActive(vpnStore.state, props.profileId))
-const activeStateRevision = computed(() =>
-  vpnStore.state.profileId === props.profileId ? vpnStore.state.revision : 0,
-)
+const activeLifecycleKey = computed(() => {
+  const state = vpnStore.state
+  if (state.profileId !== props.profileId) return ''
+  // 稳态已连接期间后端每 2 秒推送流量统计会递增 revision；此时已有轮询定时器，忽略纯统计增量避免重复读盘。
+  if (
+    state.status === 'connected' &&
+    state.phase === 'connected' &&
+    !state.error &&
+    !state.prompt
+  ) {
+    return 'connected'
+  }
+  return `${state.status}:${state.phase}:${state.revision}`
+})
 const content = computed(() => logsStore.contentForProfile(props.profileId))
 const updatedAt = computed(() => {
   const value = logsStore.updatedAtForProfile(props.profileId)
@@ -35,24 +46,34 @@ const stopPolling = () => {
   }
 }
 
-const startPolling = () => {
+const syncPolling = () => {
   stopPolling()
-  if (props.active === false) return
-  void logsStore.fetchLog(props.profileId, true)
-  if (autoRefresh.value) {
-    pollTimer = setInterval(() => {
-      void logsStore.fetchLog(props.profileId, true)
-    }, LOG_POLL_INTERVAL_MS)
-  }
+  if (props.active === false || !autoRefresh.value) return
+  pollTimer = setInterval(() => {
+    void logsStore.fetchLog(props.profileId, true)
+  }, LOG_POLL_INTERVAL_MS)
 }
 
 watch(
-  () => [props.profileId, props.active, autoRefresh.value, activeStateRevision.value],
-  () => startPolling(),
+  () => [props.profileId, props.active, autoRefresh.value, activeLifecycleKey.value] as const,
+  ([profileId, active, shouldPoll], prev) => {
+    if (active === false) {
+      stopPolling()
+      return
+    }
+    const pollingChanged =
+      !prev || prev[0] !== profileId || prev[1] !== active || prev[2] !== shouldPoll
+    if (pollingChanged) {
+      syncPolling()
+    }
+    void logsStore.fetchLog(profileId, true)
+  },
 )
 
 onMounted(() => {
-  startPolling()
+  if (props.active === false) return
+  syncPolling()
+  void logsStore.fetchLog(props.profileId, true)
 })
 
 onUnmounted(() => {

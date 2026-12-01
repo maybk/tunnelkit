@@ -3,6 +3,7 @@ package netcfg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -438,5 +439,75 @@ func TestWindowsEnsureDNSReappliesOnlyWhenEffective(t *testing.T) {
 	}
 	if len(ops.calls) != 0 {
 		t.Fatalf("expected EnsureDNS with DNSOff to be a no-op, calls=%v", ops.calls)
+	}
+}
+
+func TestBuildWindowsNRPTRules(t *testing.T) {
+	servers := []netip.Addr{
+		netip.MustParseAddr("0.0.0.0"),
+		netip.MustParseAddr("10.0.0.53"),
+		netip.MustParseAddr("10.0.0.54"),
+	}
+
+	if rules := buildWindowsNRPTRules(DNSPlan{Servers: nil, Domains: []string{"corp.example.com"}}); len(rules) != 0 {
+		t.Fatalf("expected no rules when DNS servers are empty, got %v", rules)
+	}
+	if rules := buildWindowsNRPTRules(DNSPlan{Servers: servers, Domains: []string{"", "   ", "...", "."}}); len(rules) != 0 {
+		t.Fatalf("expected no rules for blank domains, got %v", rules)
+	}
+
+	dedup := buildWindowsNRPTRules(DNSPlan{
+		Servers: servers,
+		Domains: []string{" .Corp.Example.COM. ", "corp.example.com", "internal.local"},
+	})
+	wantDedup := []string{".corp.example.com", "corp.example.com", ".internal.local", "internal.local"}
+	if len(dedup) != 1 {
+		t.Fatalf("expected 1 rule after dedup, got %d", len(dedup))
+	}
+	if dedup[0].subkeyName != "TunnelKit-0" ||
+		dedup[0].version != 1 ||
+		dedup[0].configOptions != 8 ||
+		dedup[0].servers != "10.0.0.53;10.0.0.54" ||
+		!slices.Equal(dedup[0].names, wantDedup) {
+		t.Fatalf("unexpected NRPT rule: %+v", dedup[0])
+	}
+
+	// Exact boundary: 25 domains -> 50 namespace entries -> single rule subkey.
+	exact25 := make([]string, 25)
+	for i := range exact25 {
+		exact25[i] = fmt.Sprintf("d%02d.corp.example", i)
+	}
+	rules25 := buildWindowsNRPTRules(DNSPlan{Servers: servers, Domains: exact25})
+	if len(rules25) != 1 || len(rules25[0].names) != 50 || rules25[0].subkeyName != "TunnelKit-0" {
+		t.Fatalf("25 domains should fit in 1 rule of 50 entries, got %d rules", len(rules25))
+	}
+
+	// Boundary + 1: 26 domains -> 52 entries -> 2 rules (50 + 2).
+	over26 := append(slices.Clone(exact25), "d25.corp.example")
+	rules26 := buildWindowsNRPTRules(DNSPlan{Servers: servers, Domains: over26})
+	if len(rules26) != 2 || len(rules26[0].names) != 50 || len(rules26[1].names) != 2 {
+		t.Fatalf("26 domains should split into [50, 2], got %d rules", len(rules26))
+	}
+	if rules26[1].subkeyName != "TunnelKit-1" ||
+		rules26[1].version != 1 ||
+		rules26[1].configOptions != 8 ||
+		!slices.Equal(rules26[1].names, []string{".d25.corp.example", "d25.corp.example"}) {
+		t.Fatalf("unexpected second rule: %+v", rules26[1])
+	}
+
+	// Large split-DNS list: 60 domains -> 120 entries -> 3 rules (50 + 50 + 20).
+	many60 := make([]string, 60)
+	for i := range many60 {
+		many60[i] = fmt.Sprintf("svc%02d.corp.example", i)
+	}
+	rules60 := buildWindowsNRPTRules(DNSPlan{Servers: servers, Domains: many60})
+	if len(rules60) != 3 || len(rules60[0].names) != 50 || len(rules60[1].names) != 50 || len(rules60[2].names) != 20 {
+		t.Fatalf("60 domains should split into [50, 50, 20], got %d rules", len(rules60))
+	}
+	for i, r := range rules60 {
+		wantSubkey := fmt.Sprintf("TunnelKit-%d", i)
+		if r.subkeyName != wantSubkey || r.version != 1 || r.configOptions != 8 || len(r.names) > nrptMaxDomainsPerRule {
+			t.Fatalf("unexpected rule[%d]: %+v", i, r)
+		}
 	}
 }

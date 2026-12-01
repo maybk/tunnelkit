@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
 
 $resolvedInstaller = (Resolve-Path -LiteralPath $InstallerPath).Path
 $installDir = Join-Path $env:SystemDrive ("tunnelkit-smoke-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
@@ -89,6 +90,8 @@ try {
     }
 }
 finally {
+    $ErrorActionPreference = "Continue"
+    $PSNativeCommandUseErrorActionPreference = $false
     Remove-Item Env:\TUNNELKIT_SMOKE_HELPER_SOURCE -ErrorAction SilentlyContinue
     if ($null -ne (Get-Service -Name "TunnelKitHelper" -ErrorAction SilentlyContinue)) {
         $fallbackHelper = Join-Path $installDir "tunnelkit-helper.exe"

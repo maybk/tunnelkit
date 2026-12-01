@@ -20,7 +20,22 @@ EOF
 }
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
 extractor="$script_dir/extract_release_notes.sh"
+macos_min_version="$(awk '
+  { sub(/\015$/, "") }
+  /^[^[:space:]#]/ { in_vars = ($1 == "vars:") }
+  in_vars && /^[[:space:]]+MACOS_MIN_VERSION:[[:space:]]*"/ {
+    sub(/^[^"]*"/, "")
+    sub(/".*$/, "")
+    print
+    exit
+  }
+' "$repo_root/Taskfile.yml")"
+if [[ ! "$macos_min_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+  echo "Invalid MACOS_MIN_VERSION in Taskfile.yml: ${macos_min_version:-<missing>}" >&2
+  exit 1
+fi
 
 version=""
 changelog="CHANGELOG.md"
@@ -197,7 +212,7 @@ ${changelog_body}
     </tr>
     <tr>
       <td><strong>macOS</strong></td>
-      <td>macOS 12.0+</td>
+      <td>macOS ${macos_min_version}+</td>
       <td>${mac_arm64}&nbsp;&nbsp;${mac_amd64}</td>
     </tr>
     <tr>

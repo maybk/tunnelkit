@@ -94,6 +94,77 @@ if ! grep -Fq 'bash scripts/package_macos_dmg.sh' "$release_assets_workflow" ||
   exit 1
 fi
 
+read_taskfile_var() {
+  local name="$1"
+  awk -v key="$name" '
+    { sub(/\015$/, "") }
+    /^[^[:space:]#]/ { in_vars = ($1 == "vars:") }
+    in_vars && $0 ~ ("^[[:space:]]+" key ":[[:space:]]*") {
+      sub("^[[:space:]]+" key ":[[:space:]]*", "")
+      sub(/[[:space:]]+#.*$/, "")
+      sub(/[[:space:]]+$/, "")
+      gsub(/^["'\'']|["'\'']$/, "")
+      print
+      exit
+    }
+  ' "$repo_root/Taskfile.yml"
+}
+
+macos_min_version="$(read_taskfile_var MACOS_MIN_VERSION)"
+if [[ ! "$macos_min_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+  echo "Taskfile.yml must define a valid MACOS_MIN_VERSION; got: ${macos_min_version:-<missing>}" >&2
+  exit 1
+fi
+if [[ "$macos_min_version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+  macos_min_plist_version="${macos_min_version}.0"
+else
+  macos_min_plist_version="$macos_min_version"
+fi
+
+for mac_plist in "$repo_root/build/darwin/Info.plist" "$repo_root/build/darwin/Info.dev.plist"; do
+  if ! grep -Fq "<string>${macos_min_plist_version}</string>" "$mac_plist"; then
+    echo "macOS plist must match MACOS_MIN_PLIST_VERSION (${macos_min_plist_version}): ${mac_plist#"$repo_root/"}" >&2
+    exit 1
+  fi
+done
+
+darwin_taskfile="$repo_root/build/darwin/Taskfile.yml"
+common_taskfile="$repo_root/build/Taskfile.yml"
+if ! grep -Fq 'MACOS_MIN_PLIST_VERSION:' "$repo_root/Taskfile.yml" ||
+  ! grep -Fq 'MACOSX_DEPLOYMENT_TARGET: "{{.MACOS_MIN_VERSION}}"' "$darwin_taskfile" ||
+  ! grep -Fq 'CGO_CFLAGS: "-O2 -g -mmacosx-version-min={{.MACOS_MIN_VERSION}}"' "$darwin_taskfile" ||
+  ! grep -Fq 'CGO_CXXFLAGS: "-O2 -g -mmacosx-version-min={{.MACOS_MIN_VERSION}}"' "$darwin_taskfile" ||
+  ! grep -Fq 'CGO_LDFLAGS: "-O2 -g -mmacosx-version-min={{.MACOS_MIN_VERSION}}"' "$darwin_taskfile" ||
+  [ "$(grep -Fc 'Set :LSMinimumSystemVersion {{.MACOS_MIN_PLIST_VERSION}}' "$darwin_taskfile")" -ne 2 ] ||
+  [ "$(grep -Fc 'Set :LSMinimumSystemVersion {{.MACOS_MIN_PLIST_VERSION}}' "$common_taskfile")" -ne 2 ] ||
+  ! grep -Fq 'prepare:macos:output:' "$darwin_taskfile"; then
+  echo "macOS build Taskfiles must derive deployment target, CGO flags, and LSMinimumSystemVersion from Taskfile.yml MACOS_MIN_VERSION and keep single-run output prep" >&2
+  exit 1
+fi
+
+macos_verify_script="$repo_root/scripts/verify_macos_bundle.sh"
+if [ ! -f "$macos_verify_script" ] ||
+  ! grep -Fq 'Print :LSMinimumSystemVersion' "$macos_verify_script" ||
+  ! grep -Fq 'vtool -arch' "$macos_verify_script" ||
+  [ "$(grep -Fc 'bash scripts/verify_macos_bundle.sh' "$release_assets_workflow")" -ne 3 ]; then
+  echo "scripts/verify_macos_bundle.sh must verify Info.plist and binary target version via vtool and be invoked in all 3 macOS release jobs" >&2
+  exit 1
+fi
+bash -n "$macos_verify_script"
+
+if grep -Eq 'MACOSX_DEPLOYMENT_TARGET|mmacosx-version-min=' "$release_assets_workflow"; then
+  echo "release-assets.yml must not duplicate hardcoded MACOSX_DEPLOYMENT_TARGET or -mmacosx-version-min (managed by Taskfile.yml)" >&2
+  exit 1
+fi
+
+if ! grep -Fq "macOS-${macos_min_version}+" "$repo_root/README.md" ||
+  ! grep -Fq "macOS ${macos_min_version}" "$repo_root/README.md" ||
+  ! grep -Fq "macOS \`${macos_min_version}+\`" "$repo_root/docs/guide/development.md" ||
+  ! grep -Fq 'MACOS_MIN_VERSION' "$repo_root/scripts/render_release_notes.sh"; then
+  echo "README.md, docs/guide/development.md, and scripts/render_release_notes.sh must stay aligned with MACOS_MIN_VERSION (${macos_min_version})" >&2
+  exit 1
+fi
+
 for workflow in "$ci_workflow" "$release_workflow" "$release_assets_workflow" "$rolling_workflow"; do
   if [ ! -f "$workflow" ]; then
     echo "missing workflow: ${workflow#"$repo_root/"}"
@@ -389,8 +460,19 @@ if ! grep -Fq 'Exec=tunnelkit %u' "$repo_root/build/linux/desktop" ||
 fi
 
 if ! grep -Fq 'for target in darwin/arm64 windows/amd64 windows/arm64; do' "$ci_workflow" ||
-  ! grep -Fq 'GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go vet' "$ci_workflow"; then
-  echo "ordinary CI must cross-vet macOS and Windows pure-Go packages" >&2
+  ! grep -Fq 'GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go vet' "$ci_workflow" ||
+  ! grep -Fq "git ls-files -z '*.go' | xargs -0 gofmt -l" "$ci_workflow" ||
+  ! grep -Fq 'pnpm --dir frontend run check' "$ci_workflow" ||
+  ! grep -Fq 'go build -o bin/tunnelkit .' "$ci_workflow"; then
+  echo "ordinary CI must run vp check, tracked gofmt check, cross-vet, and desktop binary compile check" >&2
+  exit 1
+fi
+
+golangci_lint_version="$(read_taskfile_var GOLANGCI_LINT_VERSION)"
+govulncheck_version="$(read_taskfile_var GOVULNCHECK_VERSION)"
+if [[ ! "$golangci_lint_version" =~ ^v2\.[0-9]+\.[0-9]+$ ]] ||
+  [[ ! "$govulncheck_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Taskfile.yml must define valid GOLANGCI_LINT_VERSION (v2.x) and GOVULNCHECK_VERSION; got: golangci-lint=${golangci_lint_version:-<missing>}, govulncheck=${govulncheck_version:-<missing>}" >&2
   exit 1
 fi
 
@@ -399,17 +481,15 @@ if ! grep -Fq 'test-platform:' "$ci_workflow" ||
   ! grep -Fq 'os: [macos-latest, windows-latest]' "$ci_workflow" ||
   ! grep -Fq 'go test -race ./fortivpn/... ./internal/... ./cmd/...' "$ci_workflow" ||
   ! grep -Fq 'golangci/golangci-lint-action@' "$ci_workflow" ||
-  ! grep -Fq 'version: v2.15.0' "$ci_workflow" ||
-  ! grep -Fq 'go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...' "$ci_workflow"; then
-  echo "ordinary CI must run golangci-lint v2, govulncheck, and native macOS/Windows Go race tests on direct CI runs while skipping duplicate runs in Release/Rolling callers" >&2
+  ! grep -Fq "version: ${golangci_lint_version}" "$ci_workflow" ||
+  ! grep -Fq "go run golang.org/x/vuln/cmd/govulncheck@${govulncheck_version} ./..." "$ci_workflow"; then
+  echo "ordinary CI must run golangci-lint (${golangci_lint_version}), govulncheck (${govulncheck_version}), and native macOS/Windows Go race tests on direct CI runs while skipping duplicate runs in Release/Rolling callers" >&2
   exit 1
 fi
 
 if [ ! -f "$repo_root/.golangci.yml" ] ||
-  ! grep -Fq 'version: "2"' "$repo_root/.golangci.yml" ||
-  ! grep -Fq 'GOLANGCI_LINT_VERSION: v2.15.0' "$repo_root/Taskfile.yml" ||
-  ! grep -Fq 'GOVULNCHECK_VERSION: v1.10.0' "$repo_root/Taskfile.yml"; then
-  echo "local .golangci.yml v2 and Taskfile.yml lint fallback versions must stay aligned with ci.yml" >&2
+  ! grep -Fq 'version: "2"' "$repo_root/.golangci.yml"; then
+  echo "local .golangci.yml must declare v2 configuration" >&2
   exit 1
 fi
 
@@ -474,6 +554,10 @@ for required_runner in \
   '--version' \
   'rpm -qp --requires' \
   'rpm -qlp' \
+  'rpm -qp --scripts' \
+  'bash scripts/verify_macos_bundle.sh "bin/tunnelkit-darwin-arm64.app" arm64' \
+  'bash scripts/verify_macos_bundle.sh "bin/tunnelkit-darwin-amd64.app" x86_64' \
+  'bash scripts/verify_macos_bundle.sh "bin/tunnelkit.app" arm64 x86_64' \
   'TestSmokeLaunchInstalledUnixHelper'; do
   if ! grep -Fq -- "$required_runner" "$release_assets_workflow"; then
     echo "release-assets.yml is missing required parallel runner or verification step: $required_runner"

@@ -6,6 +6,20 @@ extractor="$repo_root/scripts/extract_release_notes.sh"
 renderer="$repo_root/scripts/render_release_notes.sh"
 ci_workflow="$repo_root/.github/workflows/ci.yml"
 release_workflow="$repo_root/.github/workflows/release.yml"
+macos_min_version="$(awk '
+  { sub(/\015$/, "") }
+  /^[^[:space:]#]/ { in_vars = ($1 == "vars:") }
+  in_vars && /^[[:space:]]+MACOS_MIN_VERSION:[[:space:]]*"/ {
+    sub(/^[^"]*"/, "")
+    sub(/".*$/, "")
+    print
+    exit
+  }
+' "$repo_root/Taskfile.yml")"
+if [[ ! "$macos_min_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+  echo "Invalid MACOS_MIN_VERSION in Taskfile.yml: ${macos_min_version:-<missing>}" >&2
+  exit 1
+fi
 
 if ! grep -Eq '^## \[[0-9]+\.[0-9]+\.[0-9]+\] - 未发布$' "$repo_root/CHANGELOG.md"; then
   echo "CHANGELOG.md must keep a pending semantic version for incoming changes"
@@ -153,7 +167,7 @@ for required_formal in \
   '<th align="left">系统版本</th>' \
   '<th align="left">安装包下载</th>' \
   '<td>Windows 10 / 11</td>' \
-  '<td>macOS 12.0+</td>' \
+  "<td>macOS ${macos_min_version}+</td>" \
   '<td rowspan="2"><strong>Linux</strong></td>' \
   '<td>Ubuntu 24.04+ / Debian 13+</td>' \
   '<td>Fedora / RHEL</td>' \
@@ -325,5 +339,22 @@ fi
 
 if ! grep -Fq 'bash scripts/test_extract_release_notes.sh' "$ci_workflow"; then
   echo "ordinary CI must run the release notes contract test"
+  exit 1
+fi
+
+# 校验仓库真实 CHANGELOG.md：待发布版本标题合法（允许刚发版时为空返回 2），且 build/config.yml 当前版本说明非空
+pending_ver="$(bash "$repo_root/scripts/extract_pending_version.sh" "$repo_root/CHANGELOG.md")"
+set +e
+bash "$extractor" "$pending_ver" "$repo_root/CHANGELOG.md" >/dev/null 2>&1
+pending_rc="$?"
+set -e
+if [ "$pending_rc" -ne 0 ] && [ "$pending_rc" -ne 2 ]; then
+  echo "Unexpected failure extracting pending changelog section $pending_ver (rc=$pending_rc)" >&2
+  exit 1
+fi
+current_ver="$(awk '/^[^[:space:]#]/{in_info=($1=="info:")} in_info && /^[[:space:]]+version:/{sub(/.*version:[[:space:]]*"/,""); sub(/".*/,""); print; exit}' "$repo_root/build/config.yml")"
+current_notes="$(bash "$extractor" "$current_ver" "$repo_root/CHANGELOG.md")"
+if ! grep -Eq '^### .+' <<<"$current_notes" || ! grep -Eq '^- .+' <<<"$current_notes"; then
+  echo "Repository changelog section for $current_ver must contain a heading and at least one entry" >&2
   exit 1
 fi

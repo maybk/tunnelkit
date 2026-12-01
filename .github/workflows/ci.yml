@@ -32,7 +32,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Linux GTK4 and WebKitGTK 6.0 headers
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
@@ -60,21 +62,29 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
 
       - name: Install frontend dependencies
-        run: pnpm --dir frontend install --frozen-lockfile --registry=https://registry.npmjs.org
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir frontend install --frozen-lockfile --registry=https://registry.npmjs.org
 
       - name: Check frontend formatting and lint
+        shell: bash
         run: |
-          pnpm --dir frontend run format:check
-          pnpm --dir frontend run lint:check
+          set -euo pipefail
+          pnpm --dir frontend run check
 
       - name: Run frontend unit tests and build
+        shell: bash
         run: |
+          set -euo pipefail
           pnpm --dir frontend run test -- --run
           pnpm --dir frontend run build
 
       - name: Check Go formatting and static analysis
+        shell: bash
         run: |
-          unformatted="$(gofmt -l .)"
+          set -euo pipefail
+          unformatted="$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
           if [ -n "$unformatted" ]; then
             echo "Unformatted Go files:" >&2
             printf '%s\n' "$unformatted" >&2
@@ -100,8 +110,19 @@ jobs:
               ./cmd/tunnelkit-helper
           done
 
+      - name: Compile desktop binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          go build -o bin/tunnelkit .
+          go build -o bin/tunnelkit-helper ./cmd/tunnelkit-helper
+
       - name: Run Go race tests
-        run: go test -race ./...
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race ./...
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -109,10 +130,15 @@ jobs:
           version: v2.15.0
 
       - name: Run Go vulnerability scan
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
       - name: Run build and release contract tests
+        shell: bash
         run: |
+          set -euo pipefail
           bash scripts/test_extract_pending_version.sh
           bash scripts/test_extract_release_notes.sh
           bash scripts/test_prepare_release.sh

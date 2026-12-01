@@ -68,15 +68,7 @@ jobs:
           wails3 task common:update:build-assets
           wails3 task darwin:package:arm64
 
-          for bin_name in tunnelkit tunnelkit-helper; do
-            bin_path="bin/tunnelkit-darwin-arm64.app/Contents/MacOS/$bin_name"
-            test -x "$bin_path"
-            actual_archs="$(lipo -archs "$bin_path")"
-            if [[ " $actual_archs " != *" arm64 "* ]]; then
-              echo "$bin_path is missing arm64 (actual: $actual_archs)" >&2
-              exit 1
-            fi
-          done
+          bash scripts/verify_macos_bundle.sh "bin/tunnelkit-darwin-arm64.app" arm64
 
           helper_ver="$("bin/tunnelkit-darwin-arm64.app/Contents/MacOS/tunnelkit-helper" --version | tr -d '\r\n')"
           if [ "$helper_ver" != "$APP_VERSION" ]; then
@@ -168,15 +160,7 @@ jobs:
           wails3 task common:update:build-assets
           wails3 task darwin:package:amd64
 
-          for bin_name in tunnelkit tunnelkit-helper; do
-            bin_path="bin/tunnelkit-darwin-amd64.app/Contents/MacOS/$bin_name"
-            test -x "$bin_path"
-            actual_archs="$(lipo -archs "$bin_path")"
-            if [[ " $actual_archs " != *" x86_64 "* ]]; then
-              echo "$bin_path is missing x86_64 (actual: $actual_archs)" >&2
-              exit 1
-            fi
-          done
+          bash scripts/verify_macos_bundle.sh "bin/tunnelkit-darwin-amd64.app" x86_64
 
           bash scripts/package_macos_dmg.sh "bin/tunnelkit-darwin-amd64.app" "dist/tunnelkit-$APP_VERSION-macos-amd64.dmg"
           test -s "dist/tunnelkit-$APP_VERSION-macos-amd64.dmg"
@@ -238,17 +222,7 @@ jobs:
           wails3 task common:update:build-assets
           wails3 task darwin:package:universal
 
-          for bin_name in tunnelkit tunnelkit-helper; do
-            bin_path="bin/tunnelkit.app/Contents/MacOS/$bin_name"
-            test -x "$bin_path"
-            actual_archs="$(lipo -archs "$bin_path")"
-            for expected_arch in arm64 x86_64; do
-              if [[ " $actual_archs " != *" $expected_arch "* ]]; then
-                echo "$bin_path is missing $expected_arch (actual: $actual_archs)" >&2
-                exit 1
-              fi
-            done
-          done
+          bash scripts/verify_macos_bundle.sh "bin/tunnelkit.app" arm64 x86_64
 
           helper_ver="$(bin/tunnelkit.app/Contents/MacOS/tunnelkit-helper --version | tr -d '\r\n')"
           if [ "$helper_ver" != "$APP_VERSION" ]; then
@@ -650,6 +624,13 @@ jobs:
               exit 1
             fi
           done
+          rpm_scripts="$(rpm -qp --scripts "dist/tunnelkit-$APP_VERSION-linux-amd64.rpm")"
+          for required_script in "postinstall scriptlet" "preuninstall scriptlet" "/usr/bin/tunnelkit-helper install" "/usr/libexec/tunnelkit/tunnelkit-helper uninstall"; do
+            if ! grep -Fq "$required_script" <<<"$rpm_scripts"; then
+              echo "rpm package is missing scriptlet fragment: $required_script" >&2
+              exit 1
+            fi
+          done
 
       - name: Run native Linux amd64 analysis and test suite
         shell: bash
@@ -848,6 +829,13 @@ jobs:
             "/usr/share/icons/hicolor/scalable/apps/tunnelkit.svg"; do
             if ! grep -Fq "$required_file" <<<"$rpm_files"; then
               echo "rpm package is missing file: $required_file" >&2
+              exit 1
+            fi
+          done
+          rpm_scripts="$(rpm -qp --scripts "dist/tunnelkit-$APP_VERSION-linux-arm64.rpm")"
+          for required_script in "postinstall scriptlet" "preuninstall scriptlet" "/usr/bin/tunnelkit-helper install" "/usr/libexec/tunnelkit/tunnelkit-helper uninstall"; do
+            if ! grep -Fq "$required_script" <<<"$rpm_scripts"; then
+              echo "rpm package is missing scriptlet fragment: $required_script" >&2
               exit 1
             fi
           done

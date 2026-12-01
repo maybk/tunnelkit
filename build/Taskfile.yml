@@ -207,6 +207,10 @@ tasks:
       - cp linux/nfpm/nfpm.yaml linux/nfpm/nfpm.yaml.bak
       - cp linux/desktop linux/desktop.bak
       - wails3 update build-assets -name "{{.APP_NAME}}" -binaryname "{{.APP_NAME}}" -config config.yml -dir .
+      - cmd: |
+          /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion {{.MACOS_MIN_PLIST_VERSION}}" darwin/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion {{.MACOS_MIN_PLIST_VERSION}}" darwin/Info.dev.plist
+        platforms: [darwin]
       - gofmt -w .
       - mv linux/nfpm/nfpm.yaml.bak linux/nfpm/nfpm.yaml
       - mv linux/desktop.bak linux/desktop

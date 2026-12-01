@@ -13,7 +13,7 @@
 ![Wails](https://img.shields.io/badge/Wails-v3-DF0000?logo=go&logoColor=white)
 ![Vue](https://img.shields.io/badge/Vue-3.5+-4FC08D?logo=vuedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6.0+-3178C6?logo=typescript&logoColor=white)
-![macOS](https://img.shields.io/badge/macOS-12.0+-000000?logo=apple&logoColor=white)
+![macOS](https://img.shields.io/badge/macOS-13.3+-000000?logo=apple&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-GTK4-FCC624?logo=linux&logoColor=black)
 
@@ -99,7 +99,7 @@ xattr -dr com.apple.quarantine "/Applications/TunnelKit.app"
 
 ## 🖥️ 支持平台
 
-- **macOS** - macOS 12.0（Monterey）及以上，提供 `Universal`、`arm64`（Apple Silicon）与 `amd64`（Intel）安装包
+- **macOS** - macOS 13.3（Ventura）及以上，提供 `Universal`、`arm64`（Apple Silicon）与 `amd64`（Intel）安装包
 - **Windows** - Windows 10 / 11，提供 `amd64`（x64）与 `arm64` 安装程序及便携包
 - **Linux** - 基于 `GTK4` + `WebKitGTK 6.0` 的主流发行版（`amd64` / `arm64`，提供 `.deb`、`.rpm` 与 `.tar.gz` 安装包）
 

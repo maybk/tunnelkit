@@ -26,6 +26,13 @@ tasks:
       DEFAULT_HELPER_OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}-helper'
       HELPER_OUTPUT: '{{ .HELPER_OUTPUT | default .DEFAULT_HELPER_OUTPUT }}'
 
+  prepare:macos:output:
+    summary: Prepares macOS output directory once per build invocation
+    internal: true
+    run: once
+    cmds:
+      - wails3 tool prepare-macos-output --dir "{{.BIN_DIR}}"
+
   build:native:
     summary: Builds the application natively on macOS
     internal: true
@@ -40,11 +47,11 @@ tasks:
           DEV:
             ref: .DEV
       - task: common:generate:icons
+      - task: prepare:macos:output
     preconditions:
       - sh: '{{if eq .OBFUSCATED "true"}}command -v garble >/dev/null 2>&1{{else}}true{{end}}'
         msg: "garble is required for obfuscated builds. Install it with: go install mvdan.cc/garble@v0.18.0 (requires Go 1.27+). See https://github.com/burrowers/garble/releases for version/toolchain compatibility."
     cmds:
-      - wails3 tool prepare-macos-output --dir "{{.BIN_DIR}}"
       # Go cannot overwrite a universal Mach-O in place with a single-arch binary.
       - '{{if eq .OBFUSCATED "true"}}garble {{.GARBLE_ARGS}} build{{else}}go build{{end}} {{.BUILD_FLAGS}} -o "{{.OUTPUT}}.tmp"'
       - mv -f "{{.OUTPUT}}.tmp" "{{.OUTPUT}}"
@@ -61,9 +68,10 @@ tasks:
       GOOS: darwin
       CGO_ENABLED: 1
       GOARCH: '{{.ARCH | default ARCH}}'
-      CGO_CFLAGS: "-mmacosx-version-min=12.0"
-      CGO_LDFLAGS: "-mmacosx-version-min=12.0"
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      MACOSX_DEPLOYMENT_TARGET: "{{.MACOS_MIN_VERSION}}"
+      CGO_CFLAGS: "-O2 -g -mmacosx-version-min={{.MACOS_MIN_VERSION}}"
+      CGO_CXXFLAGS: "-O2 -g -mmacosx-version-min={{.MACOS_MIN_VERSION}}"
+      CGO_LDFLAGS: "-O2 -g -mmacosx-version-min={{.MACOS_MIN_VERSION}}"
 
   build:docker:
     summary: Cross-compiles for macOS using Docker (for Linux/Windows hosts)
@@ -192,6 +200,8 @@ tasks:
       - cp "{{.APP_BINARY}}" "{{.BUNDLE_PATH}}/Contents/MacOS/{{.APP_NAME}}"
       - cp "{{.HELPER_BINARY}}" "{{.BUNDLE_PATH}}/Contents/MacOS/{{.APP_NAME}}-helper"
       - cp build/darwin/Info.plist "{{.BUNDLE_PATH}}/Contents"
+      - cmd: /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion {{.MACOS_MIN_PLIST_VERSION}}" "{{.BUNDLE_PATH}}/Contents/Info.plist"
+        platforms: [darwin]
       - task: '{{if eq OS "darwin"}}codesign:adhoc{{else}}codesign:skip{{end}}'
         vars:
           BUNDLE_PATH: '{{.BUNDLE_PATH}}'
@@ -227,6 +237,7 @@ tasks:
       - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/MacOS"
       - cp "{{.BIN_DIR}}/{{.APP_NAME}}-helper" "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/MacOS"
       - cp "build/darwin/Info.dev.plist" "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/Info.plist"
+      - /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion {{.MACOS_MIN_PLIST_VERSION}}" "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/Info.plist"
       - xattr -cr "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app"
       - codesign --force --sign - "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app/Contents/MacOS/{{.APP_NAME}}-helper"
       - codesign --force --deep --sign - "{{.BIN_DIR}}/{{.APP_NAME}}.dev.app"

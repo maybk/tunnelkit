@@ -134,3 +134,39 @@ func TestUnixRestrictPrivateDirSyncAndNoIndex(t *testing.T) {
 		t.Fatalf("MarkDataDirNoIndex must not create marker files on Unix, got %d entries", len(entries))
 	}
 }
+
+func TestUnixOpenAppendAndResetRejectFIFO(t *testing.T) {
+	dir := t.TempDir()
+	fifoPath := filepath.Join(dir, "pipe.log")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+
+	// 无读端时必须以 O_NONBLOCK 立即拒绝，绝不阻塞调用方。
+	if f, err := OpenAppendPrivateFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
+		if f != nil {
+			_ = f.Close()
+		}
+		t.Fatalf("OpenAppendPrivateFile(fifo, no reader) err = %v, want os.ErrInvalid", err)
+	}
+	if err := ResetFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("ResetFile(fifo, no reader) err = %v, want os.ErrInvalid", err)
+	}
+
+	// 有读端时打开后须经 Stat 判定非常规文件并立即拒绝。
+	reader, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatalf("open fifo reader: %v", err)
+	}
+	defer reader.Close()
+
+	if f, err := OpenAppendPrivateFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
+		if f != nil {
+			_ = f.Close()
+		}
+		t.Fatalf("OpenAppendPrivateFile(fifo, with reader) err = %v, want os.ErrInvalid", err)
+	}
+	if err := ResetFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("ResetFile(fifo, with reader) err = %v, want os.ErrInvalid", err)
+	}
+}

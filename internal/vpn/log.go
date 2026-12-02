@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"tunnelkit/internal/profile"
@@ -31,9 +31,6 @@ func (s *Service) Log(profileID string) (LogView, error) {
 
 // ClearLog 清空指定配置的连接日志。
 func (s *Service) ClearLog(profileID string) error {
-	if !profile.IsValidID(profileID) {
-		return ErrInvalidProfile
-	}
 	return s.resetLog(profileID)
 }
 
@@ -52,9 +49,63 @@ func (s *Service) RemoveLog(profileID string) error {
 }
 
 func (s *Service) resetLog(profileID string) error {
+	if !profile.IsValidID(profileID) {
+		return ErrInvalidProfile
+	}
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
 	return storage.ResetFile(storage.LogPath(s.rootDir, profileID))
+}
+
+// streamLog 封装事件流期间的单会话日志句柄，将并发锁、脱敏与失败回收收口在 log.go 内。
+type streamLog struct {
+	mu   *sync.Mutex
+	file *os.File
+}
+
+func (s *Service) openStreamLog(profileID string) *streamLog {
+	if !profile.IsValidID(profileID) {
+		slog.Warn("打开连接日志失败", "error", ErrInvalidProfile)
+		return nil
+	}
+	s.logMu.Lock()
+	f, err := storage.OpenAppendPrivateFile(storage.LogPath(s.rootDir, profileID))
+	s.logMu.Unlock()
+	if err != nil {
+		slog.Warn("打开连接日志失败", "error", err)
+		return nil
+	}
+	return &streamLog{mu: &s.logMu, file: f}
+}
+
+func (l *streamLog) WriteLine(line string) {
+	if l == nil || line == "" {
+		return
+	}
+	redacted := storage.Redact(line)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return
+	}
+	if _, err := l.file.WriteString(redacted); err != nil {
+		slog.Warn("写入连接日志失败", "error", err)
+		_ = l.file.Close()
+		l.file = nil
+	}
+}
+
+func (l *streamLog) Close() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	f := l.file
+	l.file = nil
+	l.mu.Unlock()
+	if f != nil {
+		_ = f.Close()
+	}
 }
 
 var logLineSanitizer = strings.NewReplacer("\r", " ", "\n", " ")
@@ -73,12 +124,7 @@ func (s *Service) appendLogf(profileID, level, format string, args ...any) {
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
 
-	path := storage.LogPath(s.rootDir, profileID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		slog.Warn("创建连接日志目录失败", "error", err)
-		return
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := storage.OpenAppendPrivateFile(storage.LogPath(s.rootDir, profileID))
 	if err != nil {
 		slog.Warn("打开连接日志失败", "error", err)
 		return

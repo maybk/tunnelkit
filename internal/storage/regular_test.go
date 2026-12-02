@@ -102,6 +102,146 @@ func TestReadRegularFileBounded(t *testing.T) {
 	})
 }
 
+func TestOpenAppendPrivateFileAndResetFile(t *testing.T) {
+	t.Run("creates private dir, appends, and keeps writing at offset zero after ResetFile", func(t *testing.T) {
+		root := t.TempDir()
+		logPath := LogPath(root, "prof-1")
+
+		f, err := OpenAppendPrivateFile(logPath)
+		if err != nil {
+			t.Fatalf("OpenAppendPrivateFile: %v", err)
+		}
+		defer f.Close()
+
+		if _, err := f.WriteString("line-1\n"); err != nil {
+			t.Fatalf("WriteString line-1: %v", err)
+		}
+		if HasBroadPermissions(logPath) {
+			t.Fatal("expected created log file not to have broad permissions")
+		}
+		if runtime.GOOS != "windows" {
+			dirInfo, err := os.Stat(filepath.Dir(logPath))
+			if err != nil {
+				t.Fatalf("Stat logs dir: %v", err)
+			}
+			if dirInfo.Mode().Perm() != 0o700 {
+				t.Fatalf("logs dir perm = %04o, want 0700", dirInfo.Mode().Perm())
+			}
+		}
+
+		if err := ResetFile(logPath); err != nil {
+			t.Fatalf("ResetFile while append handle open: %v", err)
+		}
+		if _, err := f.WriteString("line-2\n"); err != nil {
+			t.Fatalf("WriteString line-2 after reset: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		got, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		if string(got) != "line-2\n" {
+			t.Fatalf("log content after reset+append = %q, want %q", string(got), "line-2\n")
+		}
+	})
+
+	t.Run("tightens pre-existing broad permissions on Unix", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Unix permission bit check")
+		}
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "broad.log")
+		if err := os.WriteFile(logPath, []byte("old\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := os.Chmod(logPath, 0o644); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+		f, err := OpenAppendPrivateFile(logPath)
+		if err != nil {
+			t.Fatalf("OpenAppendPrivateFile: %v", err)
+		}
+		_ = f.Close()
+		if HasBroadPermissions(logPath) {
+			t.Fatal("expected OpenAppendPrivateFile to tighten broad permissions")
+		}
+	})
+
+	t.Run("rejects directory, symlink, dangling symlink, and symlinked parent without mutating target", func(t *testing.T) {
+		dir := t.TempDir()
+		if f, err := OpenAppendPrivateFile(dir); !errors.Is(err, os.ErrInvalid) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("OpenAppendPrivateFile(dir) err = %v, want os.ErrInvalid", err)
+		}
+		if err := ResetFile(dir); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("ResetFile(dir) err = %v, want os.ErrInvalid", err)
+		}
+
+		target := filepath.Join(dir, "target.txt")
+		const intact = "must-stay-intact\n"
+		if err := os.WriteFile(target, []byte(intact), 0o600); err != nil {
+			t.Fatalf("WriteFile target: %v", err)
+		}
+		linkPath := filepath.Join(dir, "link.log")
+		if err := os.Symlink(target, linkPath); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink creation unavailable on Windows: %v", err)
+			}
+			t.Fatalf("Symlink: %v", err)
+		}
+		if f, err := OpenAppendPrivateFile(linkPath); !errors.Is(err, os.ErrInvalid) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("OpenAppendPrivateFile(symlink) err = %v, want os.ErrInvalid", err)
+		}
+		if err := ResetFile(linkPath); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("ResetFile(symlink) err = %v, want os.ErrInvalid", err)
+		}
+		if got, err := os.ReadFile(target); err != nil || string(got) != intact {
+			t.Fatalf("symlink target mutated: (%q, %v), want %q", string(got), err, intact)
+		}
+
+		absentTarget := filepath.Join(dir, "absent.txt")
+		danglingLink := filepath.Join(dir, "dangling.log")
+		if err := os.Symlink(absentTarget, danglingLink); err != nil {
+			t.Fatalf("dangling Symlink: %v", err)
+		}
+		if f, err := OpenAppendPrivateFile(danglingLink); !errors.Is(err, os.ErrInvalid) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("OpenAppendPrivateFile(dangling) err = %v, want os.ErrInvalid", err)
+		}
+		if err := ResetFile(danglingLink); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("ResetFile(dangling) err = %v, want os.ErrInvalid", err)
+		}
+		if _, err := os.Lstat(absentTarget); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("dangling symlink target must not be created, stat err = %v", err)
+		}
+
+		realParent := filepath.Join(dir, "real-logs")
+		if err := os.Mkdir(realParent, 0o700); err != nil {
+			t.Fatalf("Mkdir realParent: %v", err)
+		}
+		linkParent := filepath.Join(dir, "link-logs")
+		if err := os.Symlink(realParent, linkParent); err != nil {
+			t.Fatalf("Symlink parent: %v", err)
+		}
+		if f, err := OpenAppendPrivateFile(filepath.Join(linkParent, "a.log")); !errors.Is(err, os.ErrInvalid) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("OpenAppendPrivateFile(symlink parent) err = %v, want os.ErrInvalid", err)
+		}
+	})
+}
+
 func TestReadRegularFileBoundedConcurrentAtomicReplace(t *testing.T) {
 	const (
 		readerWorkers = 4

@@ -173,7 +173,10 @@ func HasBroadPermissions(path string) bool {
 		return false
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
+	return hasBroadPermissionsHandle(h)
+}
 
+func hasBroadPermissionsHandle(h windows.Handle) bool {
 	if !volumeSupportsPersistentACLs(h) {
 		return false
 	}
@@ -260,20 +263,25 @@ func openRegularHandleNoFollow(path string, access uint32) (windows.Handle, erro
 	if err != nil {
 		return 0, mapWindowsPathError("open", path, err)
 	}
-	if ft, err := windows.GetFileType(h); err != nil || ft != windows.FILE_TYPE_DISK {
+	if err := validateRegularDiskHandle(h, path); err != nil {
 		_ = windows.CloseHandle(h)
-		return 0, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+		return 0, err
+	}
+	return h, nil
+}
+
+func validateRegularDiskHandle(h windows.Handle, path string) error {
+	if ft, err := windows.GetFileType(h); err != nil || ft != windows.FILE_TYPE_DISK {
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
 	}
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		_ = windows.CloseHandle(h)
-		return 0, mapWindowsPathError("stat", path, err)
+		return mapWindowsPathError("stat", path, err)
 	}
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-		_ = windows.CloseHandle(h)
-		return 0, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
 	}
-	return h, nil
+	return nil
 }
 
 // openRegularDirHandleNoFollow 以不跟随重解析点的方式打开常规目录句柄，拒绝文件与符号链接/挂载点。

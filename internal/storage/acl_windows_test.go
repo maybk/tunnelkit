@@ -37,42 +37,7 @@ func TestWindowsProtectedDACLAndBroadPermissionDetection(t *testing.T) {
 	}
 
 	// 向目标文件注入 BUILTIN\Users 读权限，验证宽权限检测能够精确捕获。
-	usersSID, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
-	if err != nil {
-		t.Fatalf("CreateWellKnownSid(Users): %v", err)
-	}
-	var pinner runtime.Pinner
-	defer pinner.Unpin()
-	pinner.Pin(usersSID)
-	sd, err := windows.GetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		t.Fatalf("GetNamedSecurityInfo: %v", err)
-	}
-	oldDACL, _, err := sd.DACL()
-	if err != nil {
-		t.Fatalf("sd.DACL: %v", err)
-	}
-	broadDACL, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.FILE_GENERIC_READ,
-		AccessMode:        windows.GRANT_ACCESS,
-		Inheritance:       windows.NO_INHERITANCE,
-		Trustee: windows.TRUSTEE{
-			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_ALIAS,
-			TrusteeValue: windows.TrusteeValueFromSID(usersSID),
-		},
-	}}, oldDACL)
-	if err != nil {
-		t.Fatalf("ACLFromEntries: %v", err)
-	}
-	if err := windows.SetNamedSecurityInfo(
-		target,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, broadDACL, nil,
-	); err != nil {
-		t.Fatalf("SetNamedSecurityInfo(broad): %v", err)
-	}
+	grantUsersReadACE(t, target)
 	if !HasBroadPermissions(target) {
 		t.Fatal("expected file with BUILTIN\\Users read ACE to report broad permissions")
 	}
@@ -111,14 +76,7 @@ func TestWindowsProtectedDACLAndBroadPermissionDetection(t *testing.T) {
 	}
 
 	// 模拟从只读介质复制后带有只读属性与宽权限的目标文件，验证再次原子写入能覆盖并重新收紧 ACL。
-	if err := windows.SetNamedSecurityInfo(
-		target,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, broadDACL, nil,
-	); err != nil {
-		t.Fatalf("SetNamedSecurityInfo(re-broad): %v", err)
-	}
+	grantUsersReadACE(t, target)
 	if err := os.Chmod(target, 0o400); err != nil {
 		t.Fatalf("Chmod readonly: %v", err)
 	}
@@ -165,5 +123,103 @@ func TestWindowsRestrictPrivateDirInheritanceAndIdempotency(t *testing.T) {
 	}
 	if err := RestrictPrivateDir(child); !errors.Is(err, os.ErrInvalid) {
 		t.Fatalf("RestrictPrivateDir(file) = %v, want os.ErrInvalid", err)
+	}
+}
+
+func TestWindowsOpenAppendAndResetPrivatePermissions(t *testing.T) {
+	base := t.TempDir()
+	logPath := filepath.Join(base, "logs", "work.log")
+
+	f, err := OpenAppendPrivateFile(logPath)
+	if err != nil {
+		t.Fatalf("OpenAppendPrivateFile failed: %v", err)
+	}
+	_, writeErr := f.WriteString("first\n")
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("write/close failed: write=%v close=%v", writeErr, closeErr)
+	}
+
+	h, err := openRegularHandleNoFollow(logPath, windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		t.Fatalf("openRegularHandleNoFollow: %v", err)
+	}
+	supportsACL := volumeSupportsPersistentACLs(h)
+	_ = windows.CloseHandle(h)
+	if !supportsACL {
+		t.Skip("temporary volume does not support persistent NTFS ACLs")
+	}
+
+	if HasBroadPermissions(logPath) {
+		t.Fatal("new log file created by OpenAppendPrivateFile must inherit restricted ACL")
+	}
+
+	grantUsersReadACE(t, logPath)
+	if !HasBroadPermissions(logPath) {
+		t.Fatal("expected broad permissions after granting BUILTIN\\Users read ACE")
+	}
+	f2, err := OpenAppendPrivateFile(logPath)
+	if err != nil {
+		t.Fatalf("OpenAppendPrivateFile(reopen broad) failed: %v", err)
+	}
+	_ = f2.Close()
+	if HasBroadPermissions(logPath) {
+		t.Fatal("OpenAppendPrivateFile must tighten pre-existing broad Windows ACL")
+	}
+
+	grantUsersReadACE(t, logPath)
+	if err := ResetFile(logPath); err != nil {
+		t.Fatalf("ResetFile(broad) failed: %v", err)
+	}
+	if HasBroadPermissions(logPath) {
+		t.Fatal("ResetFile must tighten pre-existing broad Windows ACL")
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile after ResetFile: %v", err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("expected empty file after ResetFile, got %q", string(data))
+	}
+}
+
+func grantUsersReadACE(t *testing.T, target string) {
+	t.Helper()
+	usersSID, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
+	if err != nil {
+		t.Fatalf("CreateWellKnownSid(Users): %v", err)
+	}
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	pinner.Pin(usersSID)
+
+	sd, err := windows.GetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatalf("GetNamedSecurityInfo: %v", err)
+	}
+	oldDACL, _, err := sd.DACL()
+	if err != nil {
+		t.Fatalf("sd.DACL: %v", err)
+	}
+	broadDACL, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
+		AccessPermissions: windows.FILE_GENERIC_READ,
+		AccessMode:        windows.GRANT_ACCESS,
+		Inheritance:       windows.NO_INHERITANCE,
+		Trustee: windows.TRUSTEE{
+			TrusteeForm:  windows.TRUSTEE_IS_SID,
+			TrusteeType:  windows.TRUSTEE_IS_ALIAS,
+			TrusteeValue: windows.TrusteeValueFromSID(usersSID),
+		},
+	}}, oldDACL)
+	if err != nil {
+		t.Fatalf("ACLFromEntries: %v", err)
+	}
+	if err := windows.SetNamedSecurityInfo(
+		target,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, broadDACL, nil,
+	); err != nil {
+		t.Fatalf("SetNamedSecurityInfo(broad): %v", err)
 	}
 }

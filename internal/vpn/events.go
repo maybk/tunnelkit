@@ -2,14 +2,11 @@ package vpn
 
 import (
 	"context"
-	"log/slog"
-	"os"
 	"sync"
 	"time"
 
 	"tunnelkit/fortivpn"
 	"tunnelkit/internal/helperclient"
-	"tunnelkit/internal/storage"
 )
 
 type readyResult struct {
@@ -41,26 +38,15 @@ func (s *Service) startEventStream(conn Conn, ticket helperclient.Ticket, initia
 	signalReady := func(res readyResult) { readyOnce.Do(func() { readyCh <- res }) }
 	go func() {
 		defer close(doneCh)
-		logFile, logErr := os.OpenFile(storage.LogPath(s.rootDir, ticket.ProfileID), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-		if logErr != nil {
-			slog.Warn("无法打开连接日志", "error", logErr)
-		} else {
-			defer logFile.Close()
-		}
+		logStream := s.openStreamLog(ticket.ProfileID)
+		defer logStream.Close()
 		for msg := range conn.Events() {
 			if msg.LogLine != "" {
 				s.mu.RLock()
 				current := s.conn == conn
 				s.mu.RUnlock()
-				if current && logFile != nil {
-					s.logMu.Lock()
-					_, err := logFile.WriteString(storage.Redact(msg.LogLine))
-					s.logMu.Unlock()
-					if err != nil {
-						slog.Warn("写入连接日志失败", "error", err)
-						_ = logFile.Close()
-						logFile = nil
-					}
+				if current {
+					logStream.WriteLine(msg.LogLine)
 				}
 				continue
 			}

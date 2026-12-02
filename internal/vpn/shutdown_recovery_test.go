@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -371,5 +372,97 @@ func TestFailedStopAllowsRetryViaSavedTicket(t *testing.T) {
 	}
 	if _, err := svc.tickets.Load(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected ticket cleared after retry Disconnect, got %v", err)
+	}
+}
+
+func TestRecoverPersistsStreamLogsWhenLogsDirMissing(t *testing.T) {
+	conn := newFakeConn()
+	svc, prof := setupTestService(t, &fakeLauncher{
+		attachFn: func(_ context.Context, _ helperclient.Ticket) (Conn, *fortivpn.Event, error) {
+			conn.eventsCh <- helperclient.Message{
+				LogLine: "2026-12-02 10:00:00 INFO Adopted session log line password=audit-secret\n",
+			}
+			return conn, &fortivpn.Event{
+				Phase: fortivpn.PhaseConnected,
+				Info:  &fortivpn.TunnelInfo{LocalIP: "10.212.0.12"},
+			}, nil
+		},
+	})
+	if err := svc.tickets.Save(helperclient.Ticket{
+		Endpoint:    "/tmp/adopt-logs-dir",
+		Token:       "tok-adopt",
+		PID:         9012,
+		ProfileID:   prof.ID,
+		ProfileName: prof.Name,
+		StartedAt:   time.Now().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("tickets.Save: %v", err)
+	}
+	if err := os.RemoveAll(storage.LogsDir(svc.rootDir)); err != nil {
+		t.Fatalf("RemoveAll(LogsDir): %v", err)
+	}
+
+	if st := svc.Recover(context.Background()); st.Status != StatusConnected {
+		t.Fatalf("expected connected after Recover, got %+v", st)
+	}
+	if err := svc.Disconnect(context.Background()); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+
+	view, err := svc.Log(prof.ID)
+	if err != nil {
+		t.Fatalf("svc.Log: %v", err)
+	}
+	if !view.Exists || !strings.Contains(view.Content, "Adopted session log line") {
+		t.Fatalf("expected adopted session log persisted on disk, got %+v", view)
+	}
+	if strings.Contains(view.Content, "audit-secret") {
+		t.Fatalf("adopted session log leaked secret: %q", view.Content)
+	}
+}
+
+func TestClearLogWhileStreamActiveContinuesWriting(t *testing.T) {
+	conn := newFakeConn()
+	svc, prof := setupTestService(t, &fakeLauncher{
+		launchFn: func(_ context.Context, req helperclient.LaunchRequest) (Conn, helperclient.Ticket, error) {
+			conn.eventsCh <- helperclient.Message{
+				LogLine: "2026-12-02 10:00:00 INFO before clear\n",
+			}
+			conn.sendEvent(fortivpn.Event{
+				Phase: fortivpn.PhaseConnected,
+				Info:  &fortivpn.TunnelInfo{LocalIP: "10.212.0.15"},
+			})
+			return conn, helperclient.Ticket{
+				Endpoint:    "/tmp/clear-active",
+				Token:       "tok-clear",
+				ProfileID:   req.ProfileID,
+				ProfileName: req.ProfileName,
+				StartedAt:   time.Now().Format(time.RFC3339),
+			}, nil
+		},
+	})
+
+	if err := svc.Connect(context.Background(), prof.ID); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := svc.ClearLog(prof.ID); err != nil {
+		t.Fatalf("ClearLog: %v", err)
+	}
+	conn.eventsCh <- helperclient.Message{
+		LogLine: "2026-12-02 10:00:02 INFO after clear\n",
+	}
+	if err := svc.Disconnect(context.Background()); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+
+	view, err := svc.Log(prof.ID)
+	if err != nil {
+		t.Fatalf("svc.Log: %v", err)
+	}
+	if strings.Contains(view.Content, "before clear") {
+		t.Fatalf("cleared log still contained stale line: %q", view.Content)
+	}
+	if !strings.Contains(view.Content, "after clear") {
+		t.Fatalf("expected post-clear stream log line to persist, got %+v", view)
 	}
 }

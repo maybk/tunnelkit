@@ -24,6 +24,19 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 	return openNoFollow(path)
 }
 
+func statRegularFile(f *os.File, path string) (os.FileInfo, error) {
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+	}
+	return info, nil
+}
+
 // ReadOpenRegularFileBounded 校验已打开句柄指向常规文件且体积不超过 maxBytes，
 // 读取完整内容并返回文件元信息。
 func ReadOpenRegularFileBounded(f RegularFile, maxBytes int64) ([]byte, os.FileInfo, error) {

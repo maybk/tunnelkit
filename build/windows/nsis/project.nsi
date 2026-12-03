@@ -52,13 +52,19 @@ ManifestDPIAware true
 
 !include "MUI2.nsh"
 
+Var PassiveMode
+Var UpdateMode
+Var WaitPid
+
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
 # !define MUI_WELCOMEFINISHPAGE_BITMAP "resources\leftimage.bmp" #Include this to add a bitmap on the left side of the Welcome Page. Must be a size of 164x314
 !define MUI_ABORTWARNING # This will warn the user if they exit from the installer.
 
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
 # !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
 
@@ -66,6 +72,7 @@ ManifestDPIAware true
 # user's standard token rather than inheriting the installer's elevated token.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION "LaunchAsDesktopUser"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -96,6 +103,9 @@ LangString MSG_HELPER_RUNNING_STOP ${LANG_SIMPCHINESE} "请先断开 VPN 并退�
 
 LangString MSG_STOPPING_CLIENT ${LANG_ENGLISH} "Closing running ${INFO_PRODUCTNAME}..."
 LangString MSG_STOPPING_CLIENT ${LANG_SIMPCHINESE} "正在关闭运行中的 ${INFO_PRODUCTNAME}..."
+
+LangString MSG_WAITING_CLIENT_EXIT ${LANG_ENGLISH} "Waiting for ${INFO_PRODUCTNAME} to exit..."
+LangString MSG_WAITING_CLIENT_EXIT ${LANG_SIMPCHINESE} "正在等待 ${INFO_PRODUCTNAME} 退出..."
 
 LangString MSG_DEPLOYING_FILES ${LANG_ENGLISH} "Deploying ${INFO_PRODUCTNAME} files..."
 LangString MSG_DEPLOYING_FILES ${LANG_SIMPCHINESE} "正在部署 ${INFO_PRODUCTNAME} 程序文件..."
@@ -143,16 +153,39 @@ InstallDir "${PLACEHOLDER_INSTALL_DIR}"
 ShowInstDetails hide
 ShowUnInstDetails hide
 
+# Wait gracefully for the launching desktop process (/WAITPID=<pid>) to exit before replacing files.
+!macro tunnelkit.waitForUpdatingParent
+    ${If} $WaitPid != ""
+        # SYNCHRONIZE (0x00100000) suffices to wait for process exit without broader rights.
+        System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i $WaitPid) p .r0'
+        ${If} $0 != 0
+        ${AndIf} $0 != ""
+            DetailPrint "$(MSG_WAITING_CLIENT_EXIT)"
+            System::Call 'kernel32::WaitForSingleObject(p r0, i 15000) i .r1'
+            System::Call 'kernel32::CloseHandle(p r0)'
+        ${EndIf}
+    ${EndIf}
+!macroend
+
 # Never terminate a privileged VPN helper before it restores host networking.
 !macro tunnelkit.requireHelperStopped
-    nsExec::Exec '"$SYSDIR\cmd.exe" /d /c tasklist /FI "IMAGENAME eq tunnelkit-helper.exe" /FO CSV /NH | findstr /I "tunnelkit-helper.exe"'
-    Pop $0
-    ${If} $0 == "0"
-        SetDetailsView show
-        DetailPrint "$(MSG_HELPER_RUNNING_DETAIL)"
-        MessageBox MB_ICONSTOP "$(MSG_HELPER_RUNNING_STOP)" /SD IDOK
-        Abort
-    ${EndIf}
+    StrCpy $2 0
+    ${Do}
+        nsExec::Exec '"$SYSDIR\cmd.exe" /d /c tasklist /FI "IMAGENAME eq tunnelkit-helper.exe" /FO CSV /NH | findstr /I "tunnelkit-helper.exe"'
+        Pop $0
+        ${If} $0 != "0"
+            ${ExitDo}
+        ${EndIf}
+        IntOp $2 $2 + 1
+        ${If} $2 >= 6
+            SetAutoClose false
+            SetDetailsView show
+            DetailPrint "$(MSG_HELPER_RUNNING_DETAIL)"
+            MessageBox MB_ICONSTOP "$(MSG_HELPER_RUNNING_STOP)" /SD IDOK
+            Abort
+        ${EndIf}
+        Sleep 500
+    ${Loop}
 !macroend
 
 # Silently close the desktop client only if it is currently running; never emit
@@ -163,6 +196,26 @@ ShowUnInstDetails hide
     ${If} $0 == "0"
         DetailPrint "$(MSG_STOPPING_CLIENT)"
         Sleep 500
+    ${EndIf}
+!macroend
+
+# Wait briefly for Windows kernel or antivirus handles on the main executable to release after exit.
+!macro tunnelkit.waitFileUnlocked TARGET_FILE
+    ${If} ${FileExists} "${TARGET_FILE}"
+        StrCpy $2 0
+        ${Do}
+            ClearErrors
+            FileOpen $3 "${TARGET_FILE}" a
+            ${IfNot} ${Errors}
+                FileClose $3
+                ${ExitDo}
+            ${EndIf}
+            IntOp $2 $2 + 1
+            ${If} $2 >= 25
+                ${ExitDo}
+            ${EndIf}
+            Sleep 200
+        ${Loop}
     ${EndIf}
 !macroend
 
@@ -178,6 +231,7 @@ ShowUnInstDetails hide
         Pop $1
     ${EndIf}
     ${If} $0 != "0"
+        SetAutoClose false
         SetDetailsView show
         ${If} $1 != ""
             DetailPrint "$1"
@@ -200,6 +254,12 @@ ShowUnInstDetails hide
     !endif
 !macroend
 
+Function SkipIfPassive
+    ${If} $PassiveMode == "1"
+        Abort
+    ${EndIf}
+FunctionEnd
+
 Function LaunchAsDesktopUser
     SetOutPath "$INSTDIR"
     !if "${REQUEST_EXECUTION_LEVEL}" == "admin"
@@ -211,6 +271,30 @@ FunctionEnd
 
 Function .onInit
     !insertmacro wails.checkArchitecture
+
+    StrCpy $PassiveMode "0"
+    StrCpy $UpdateMode "0"
+    StrCpy $WaitPid ""
+
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} "$R0" "/P" $R1
+    ${IfNot} ${Errors}
+    ${AndIf} $R1 == ""
+        StrCpy $PassiveMode "1"
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} "$R0" "/UPDATE" $R1
+    ${IfNot} ${Errors}
+    ${AndIf} $R1 == ""
+        StrCpy $UpdateMode "1"
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} "$R0" "/WAITPID=" $R1
+    ${IfNot} ${Errors}
+    ${AndIf} $R1 != ""
+        StrCpy $WaitPid "$R1"
+    ${EndIf}
 
     ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
         SetRegView 64
@@ -227,12 +311,27 @@ Function .onInit
     ${EndIf}
 FunctionEnd
 
+Function .onInstSuccess
+    ${If} $UpdateMode == "1"
+    ${AndIf} $PassiveMode == "1"
+        Call LaunchAsDesktopUser
+    ${EndIf}
+FunctionEnd
+
 Section
     !insertmacro wails.setShellContext
 
+    ${If} $PassiveMode == "1"
+        SetAutoClose true
+    ${EndIf}
+
     DetailPrint "$(MSG_CHECKING_ENV)"
+    !insertmacro tunnelkit.waitForUpdatingParent
     !insertmacro tunnelkit.requireHelperStopped
     !insertmacro tunnelkit.stopDesktopClient
+    !insertmacro tunnelkit.waitFileUnlocked "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    !insertmacro tunnelkit.waitFileUnlocked "$INSTDIR\tunnelkit-helper.exe"
+    !insertmacro tunnelkit.waitFileUnlocked "$INSTDIR\wintun.dll"
 
     !insertmacro wails.webview2runtime
 

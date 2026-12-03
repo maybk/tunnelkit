@@ -28,10 +28,7 @@ type shellExecuteInfo struct {
 	Process                           windows.Handle
 }
 
-// RunElevatedWindows launches file with parameters (and optional working directory)
-// via ShellExecuteExW("runas") and waits for process exit or ctx cancellation.
-// Returns ErrCancelled if the user cancels the UAC prompt.
-func RunElevatedWindows(ctx context.Context, file, parameters, directory string) (uint32, error) {
+func launchElevatedWindows(ctx context.Context, file, parameters, directory string, show int32) (windows.Handle, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -60,7 +57,7 @@ func RunElevatedWindows(ctx context.Context, file, parameters, directory string)
 		File:       filePtr,
 		Parameters: argsPtr,
 		Directory:  dirPtr,
-		Show:       windows.SW_HIDE,
+		Show:       show,
 	}
 	info.Size = uint32(unsafe.Sizeof(info))
 	proc := windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
@@ -74,15 +71,26 @@ func RunElevatedWindows(ctx context.Context, file, parameters, directory string)
 	if info.Process == 0 {
 		return 0, errors.New("未获得提权子进程句柄")
 	}
-	defer func() { _ = windows.CloseHandle(info.Process) }()
+	return info.Process, nil
+}
+
+// RunElevatedWindows launches file with parameters (and optional working directory)
+// via ShellExecuteExW("runas") and waits for process exit or ctx cancellation.
+// Returns ErrCancelled if the user cancels the UAC prompt.
+func RunElevatedWindows(ctx context.Context, file, parameters, directory string) (uint32, error) {
+	proc, err := launchElevatedWindows(ctx, file, parameters, directory, windows.SW_HIDE)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = windows.CloseHandle(proc) }()
 	for {
-		status, err := windows.WaitForSingleObject(info.Process, 50)
+		status, err := windows.WaitForSingleObject(proc, 50)
 		if err != nil {
 			return 0, err
 		}
 		if status == windows.WAIT_OBJECT_0 {
 			var code uint32
-			if err := windows.GetExitCodeProcess(info.Process, &code); err != nil {
+			if err := windows.GetExitCodeProcess(proc, &code); err != nil {
 				return 0, err
 			}
 			return code, nil
@@ -91,6 +99,29 @@ func RunElevatedWindows(ctx context.Context, file, parameters, directory string)
 			return 0, err
 		}
 	}
+}
+
+// StartElevatedWindows launches file with parameters (and optional working directory)
+// via ShellExecuteExW("runas") with a normal window and returns once the elevated
+// child process has started, without waiting for it to finish.
+// Returns ErrCancelled if the user cancels the UAC prompt.
+func StartElevatedWindows(ctx context.Context, file, parameters, directory string) error {
+	proc, err := launchElevatedWindows(ctx, file, parameters, directory, windows.SW_SHOWNORMAL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(proc) }()
+	status, err := windows.WaitForSingleObject(proc, 0)
+	if err == nil && status == windows.WAIT_OBJECT_0 {
+		var code uint32
+		if err := windows.GetExitCodeProcess(proc, &code); err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("管理员授权进程异常退出（退出码 %d）", code)
+		}
+	}
+	return nil
 }
 
 func runElevatedAndWait(ctx context.Context, source, command string) error {

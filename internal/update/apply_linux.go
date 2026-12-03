@@ -38,7 +38,7 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 	}
 
 	files := []string{"tunnelkit", "tunnelkit-helper"}
-	if err := ReplaceFilesWithBackup(stageDir, targetDir, files, 0o755, false); err != nil {
+	if err := ReplaceFilesWithBackup(stageDir, targetDir, files, 0o755, true); err != nil {
 		if errors.Is(err, os.ErrPermission) && !errors.Is(err, ErrRollbackFailed) {
 			if elevErr := replaceLinuxFilesElevated(ctx, stageDir, targetDir); elevErr != nil {
 				return nil, elevErr

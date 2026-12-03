@@ -210,7 +210,7 @@ func Run(assets embed.FS) error {
 	})
 
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		update.CleanupOldArtifacts()
+		go update.CleanupOldArtifacts()
 		go func() {
 			profileStore.PrepareStorage()
 			vpnService.Recover(context.Background())

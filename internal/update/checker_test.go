@@ -121,6 +121,15 @@ func TestVersionAndReleaseURLHelpers(t *testing.T) {
 	if got := ExpectedAssetNames("0.2.1", "windows", "arm64"); len(got) != 1 || got[0] != "tunnelkit-0.2.1-windows-arm64.zip" {
 		t.Fatalf("unexpected windows arm64 asset names: %v", got)
 	}
+	if got := ExpectedAssetNamesForMode("0.2.1", "windows", "amd64", InstallModeWindowsInstaller); len(got) != 1 || got[0] != "tunnelkit-0.2.1-windows-amd64-setup.exe" {
+		t.Fatalf("unexpected windows amd64 installer asset names: %v", got)
+	}
+	if got := ExpectedAssetNamesForMode("0.2.1", "windows", "arm64", InstallModeWindowsInstaller); len(got) != 1 || got[0] != "tunnelkit-0.2.1-windows-arm64-setup.exe" {
+		t.Fatalf("unexpected windows arm64 installer asset names: %v", got)
+	}
+	if got := ExpectedAssetNamesForMode("0.2.1", "windows", "amd64", InstallModeUnsupported); got != nil {
+		t.Fatalf("expected nil asset names for unsupported install mode, got %v", got)
+	}
 	if got := ExpectedAssetNames("0.2.1", "linux", "arm64"); len(got) != 1 || got[0] != "tunnelkit-0.2.1-linux-arm64.tar.gz" {
 		t.Fatalf("unexpected linux arm64 asset names: %v", got)
 	}
@@ -455,5 +464,103 @@ func TestCheckFetchesSHA256SumsAtMostOnceAcrossCandidates(t *testing.T) {
 	}
 	if got := sumsHits.Load(); got != 1 {
 		t.Fatalf("SHA256SUMS.txt fetched %d times, want 1", got)
+	}
+}
+
+func TestCheckerInstallModeAssetSelectionAndUnsupported(t *testing.T) {
+	setupSum := strings.Repeat("1", 64)
+	zipSum := strings.Repeat("2", 64)
+	var sumsHits atomic.Int32
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{
+				"tag_name": "v1.5.0",
+				"html_url": "%s/maybk/tunnelkit/releases/tag/v1.5.0",
+				"assets": [
+					{
+						"name": "tunnelkit-1.5.0-windows-amd64-setup.exe",
+						"browser_download_url": "%s/releases/download/v1.5.0/tunnelkit-1.5.0-windows-amd64-setup.exe",
+						"size": 12000000,
+						"digest": "sha256:%s"
+					},
+					{
+						"name": "tunnelkit-1.5.0-windows-amd64.zip",
+						"browser_download_url": "%s/releases/download/v1.5.0/tunnelkit-1.5.0-windows-amd64.zip",
+						"size": 8000000,
+						"digest": "sha256:%s"
+					},
+					{
+						"name": "SHA256SUMS.txt",
+						"browser_download_url": "%s/releases/download/v1.5.0/SHA256SUMS.txt",
+						"size": 256
+					}
+				]
+			}`, srv.URL, srv.URL, setupSum, srv.URL, zipSum, srv.URL)
+		case "/api/fail":
+			w.WriteHeader(http.StatusForbidden)
+		case "/releases/latest":
+			http.Redirect(w, r, srv.URL+"/maybk/tunnelkit/releases/tag/v1.5.0", http.StatusFound)
+		case "/releases/download/v1.5.0/SHA256SUMS.txt":
+			sumsHits.Add(1)
+			_, _ = fmt.Fprintf(w, "%s  tunnelkit-1.5.0-windows-amd64-setup.exe\n%s  tunnelkit-1.5.0-windows-amd64.zip\n", setupSum, zipSum)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	baseOpts := func(apiPath string, mode InstallMode) []Option {
+		return []Option{
+			WithHTTPClient(srv.Client()),
+			WithReleaseURLs(srv.URL + apiPath),
+			WithReleaseLatestURL(srv.URL+"/releases/latest", srv.URL+"/releases/download"),
+			WithPlatform("windows", "amd64"),
+			WithInstallMode(mode),
+			WithReleaseURLValidator(func(rawURL, tag string) bool {
+				return rawURL == srv.URL+"/maybk/tunnelkit/releases/tag/"+tag
+			}),
+			WithAssetURLValidator(func(rawURL, _, _ string) bool {
+				return strings.HasPrefix(rawURL, srv.URL+"/releases/download/")
+			}),
+		}
+	}
+
+	// 1. Windows 安装版在 API 与重定向降级下均匹配 *-setup.exe。
+	for _, apiPath := range []string{"/api/latest", "/api/fail"} {
+		info, err := NewChecker("1.4.0", baseOpts(apiPath, InstallModeWindowsInstaller)...).Check(context.Background())
+		if err != nil {
+			t.Fatalf("Check(%s, installer) failed: %v", apiPath, err)
+		}
+		if !info.HasUpdate || !info.CanSelfUpdate || info.AssetName != "tunnelkit-1.5.0-windows-amd64-setup.exe" || info.AssetSHA256 != setupSum {
+			t.Fatalf("unexpected installer info (%s): %+v", apiPath, info)
+		}
+	}
+
+	// 2. Windows 便携版匹配 *.zip。
+	portableInfo, err := NewChecker("1.4.0", baseOpts("/api/latest", InstallModeInPlace)...).Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check(portable) failed: %v", err)
+	}
+	if !portableInfo.HasUpdate || !portableInfo.CanSelfUpdate || portableInfo.AssetName != "tunnelkit-1.5.0-windows-amd64.zip" || portableInfo.AssetSHA256 != zipSum {
+		t.Fatalf("unexpected portable info: %+v", portableInfo)
+	}
+
+	// 3. Scoop / 只读目录等不支持自更新形态：仍提示有新版本并保留发布页地址，但关闭 CanSelfUpdate 且不拉取 SHA256SUMS.txt。
+	beforeSums := sumsHits.Load()
+	for _, apiPath := range []string{"/api/latest", "/api/fail"} {
+		info, err := NewChecker("1.4.0", baseOpts(apiPath, InstallModeUnsupported)...).Check(context.Background())
+		if err != nil {
+			t.Fatalf("Check(%s, unsupported) failed: %v", apiPath, err)
+		}
+		if !info.HasUpdate || info.CanSelfUpdate || info.ReleaseURL == "" {
+			t.Fatalf("unexpected unsupported info (%s): %+v", apiPath, info)
+		}
+	}
+	if sumsHits.Load() != beforeSums {
+		t.Fatalf("unsupported mode must not fetch SHA256SUMS.txt, hits increased from %d to %d", beforeSums, sumsHits.Load())
 	}
 }

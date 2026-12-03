@@ -87,7 +87,7 @@ func (c *Checker) fetchReleaseFrom(parentCtx context.Context, endpoint, currentV
 		info.AssetURL = matched.BrowserDownloadURL
 		info.AssetSize = matched.Size
 		info.AssetSHA256 = matched.Digest
-		info.CanSelfUpdate = hasUpdate && c.selfUpdateCapable && info.AssetSHA256 != ""
+		info.CanSelfUpdate = hasUpdate && c.installMode != InstallModeUnsupported && info.AssetSHA256 != ""
 	} else if err := parentCtx.Err(); err != nil {
 		return Info{}, err
 	}
@@ -96,7 +96,7 @@ func (c *Checker) fetchReleaseFrom(parentCtx context.Context, endpoint, currentV
 }
 
 func (c *Checker) resolvePlatformAsset(ctx context.Context, tag, latest string, assets []githubReleaseAsset) (githubReleaseAsset, bool) {
-	candidates := ExpectedAssetNames(latest, c.goos, c.goarch)
+	candidates := ExpectedAssetNamesForMode(latest, c.goos, c.goarch, c.installMode)
 	if len(candidates) == 0 || len(assets) == 0 {
 		return githubReleaseAsset{}, false
 	}
@@ -256,7 +256,7 @@ func (c *Checker) fetchLatestViaRedirect(parentCtx context.Context, currentVersi
 		ReleaseURL:     releaseURL,
 	}
 
-	candidates := ExpectedAssetNames(latest, c.goos, c.goarch)
+	candidates := ExpectedAssetNamesForMode(latest, c.goos, c.goarch, c.installMode)
 	if len(candidates) == 0 {
 		return info, nil
 	}
@@ -284,7 +284,7 @@ func (c *Checker) fetchLatestViaRedirect(parentCtx context.Context, currentVersi
 			info.AssetName = candidate
 			info.AssetURL = assetURL
 			info.AssetSHA256 = sum
-			info.CanSelfUpdate = hasUpdate && c.selfUpdateCapable && sum != ""
+			info.CanSelfUpdate = hasUpdate && c.installMode != InstallModeUnsupported && sum != ""
 			slog.Info("已通过官方重定向解析最新版本", "latest", latest, "asset", candidate)
 			break
 		}

@@ -15,7 +15,7 @@
 - `install_unsupported.go`：其他平台安装与卸载不支持入口。
 - `elevation_darwin.go`：macOS 通过 `/usr/bin/osascript` 请求系统管理员授权执行安装。
 - `elevation_linux.go`：Linux 校验受信任系统路径后，通过 PolicyKit `pkexec` 或已授权 `sudo -n` 请求管理员权限。
-- `elevation_windows.go`：Windows 通过 `ShellExecuteExW` `runas` 触发 UAC 提权执行服务安装。
+- `elevation_windows.go`：Windows 通过 `ShellExecuteExW` 触发 UAC 提权启动与同步等待。
 - `elevation_unsupported.go`：其他平台提权安装不支持入口。
 - `service_windows.go`：Windows 按需启动 `LocalSystem` 服务 `TunnelKitHelper` 的注册、SDDL 配置、状态校验与卸载。
 - `service_other.go`：非 Windows 平台服务状态默认占位实现。

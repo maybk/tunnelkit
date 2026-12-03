@@ -27,7 +27,7 @@ func newUpdater(
 ) *update.Checker {
 	return update.NewChecker(
 		version,
-		update.WithSelfUpdateCapable(update.CanInstallCurrentProcess()),
+		update.WithInstallMode(update.CurrentInstallMode()),
 		update.WithPreUpdateHook(func(ctx context.Context) error {
 			// 异常态也可能保留辅助会话，安装前必须确认停止与网络恢复完成，并进入维护门禁。
 			return vpnService.BeginUpdate(ctx)

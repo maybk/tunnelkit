@@ -9,7 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
+
+	"tunnelkit/internal/privilege"
 )
 
 func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc) (func() error, error) {
@@ -19,6 +22,71 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 	}
 	targetDir := filepath.Dir(selfExe)
 
+	mode := CurrentInstallMode()
+	switch strings.ToLower(filepath.Ext(archivePath)) {
+	case ".exe":
+		if mode != InstallModeWindowsInstaller {
+			return nil, ErrSelfUpdateNotReady
+		}
+		return applyWindowsInstallerUpdate(ctx, archivePath, targetDir, os.TempDir(), os.Getpid(), privilege.StartElevatedWindows)
+	case ".zip":
+		if mode != InstallModeInPlace {
+			return nil, ErrSelfUpdateNotReady
+		}
+		return applyWindowsPortableZipUpdate(archivePath, targetDir)
+	default:
+		return nil, fmt.Errorf("不支持的 Windows 更新包格式: %s", filepath.Base(archivePath))
+	}
+}
+
+func applyWindowsInstallerUpdate(
+	ctx context.Context,
+	archivePath, targetDir, tempDir string,
+	parentPID int,
+	launchElevated func(ctx context.Context, file, parameters, directory string) error,
+) (func() error, error) {
+	args, err := buildWindowsInstallerArgs(parentPID, targetDir)
+	if err != nil {
+		return nil, fmt.Errorf("准备安装程序参数失败: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	installerDir, err := os.MkdirTemp(tempDir, installerTempDirPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("准备安装程序目录失败: %w", err)
+	}
+	stagedSetup := filepath.Join(installerDir, filepath.Base(archivePath))
+	if err := retryReplaceOnTransient(func() error {
+		return os.Rename(archivePath, stagedSetup)
+	}); err != nil {
+		_ = os.RemoveAll(installerDir)
+		return nil, fmt.Errorf("准备安装程序失败: %w", err)
+	}
+
+	restore := func() {
+		_ = retryReplaceOnTransient(func() error {
+			return os.Rename(stagedSetup, archivePath)
+		})
+		_ = os.RemoveAll(installerDir)
+	}
+
+	// 使用受保护的 targetDir 作为提权安装程序工作目录，避免从普通用户可写的临时目录解析相对路径或 DLL。
+	if err := launchElevated(ctx, stagedSetup, args, targetDir); err != nil {
+		restore()
+		if errors.Is(err, privilege.ErrCancelled) {
+			return nil, ErrElevationCancelled
+		}
+		return nil, fmt.Errorf("启动安装程序失败: %w", err)
+	}
+
+	// 安装程序已提权接管升级并在完成后通过 LaunchAsDesktopUser 降权拉起新版，
+	// 主进程只需正常进入 StageRestarting 并优雅退出，由 NSIS 等待 PID 释放后覆盖文件。
+	return func() error { return nil }, nil
+}
+
+func applyWindowsPortableZipUpdate(archivePath, targetDir string) (func() error, error) {
 	stageDir, err := os.MkdirTemp("", "tunnelkit-win-stage-*")
 	if err != nil {
 		return nil, fmt.Errorf("创建解压临时目录失败: %w", err)
@@ -37,19 +105,12 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 	}
 
 	files := []string{"tunnelkit.exe", "tunnelkit-helper.exe", "wintun.dll"}
-	if needsWindowsElevation(targetDir) {
-		if elevErr := replaceWindowsFilesElevated(ctx, stageDir, targetDir, files); elevErr != nil {
-			return nil, elevErr
-		}
-	} else if err := ReplaceFilesWithBackup(stageDir, targetDir, files, 0o755, false); err != nil {
-		if errors.Is(err, os.ErrPermission) && !errors.Is(err, ErrRollbackFailed) {
-			if elevErr := replaceWindowsFilesElevated(ctx, stageDir, targetDir, files); elevErr != nil {
-				return nil, elevErr
-			}
-		} else {
-			return nil, fmt.Errorf("替换应用文件失败: %w", err)
-		}
+	if err := ReplaceFilesWithBackup(stageDir, targetDir, files, 0o755, false); err != nil {
+		return nil, fmt.Errorf("替换应用文件失败: %w", err)
 	}
+	// tunnelkit.exe.old 仍被当前运行进程映像占用，留待重启后由 CleanDirectoryBackups 清理；
+	// 其余未锁定的辅助组件备份立即删除，避免便携版目录残留多余 .old 文件。
+	removeUnlockedWindowsBackups(targetDir, []string{"tunnelkit-helper.exe", "wintun.dll"})
 
 	targetExe := filepath.Join(targetDir, "tunnelkit.exe")
 	restart := func() error {
@@ -58,23 +119,15 @@ func applyPlatformUpdate(ctx context.Context, archivePath string, _ ProgressFunc
 	return restart, nil
 }
 
-// needsWindowsElevation 在执行多文件替换前快速探测目标目录是否可写，
-// 避免在 Program Files 等只读安装目录触发 2.5s 瞬时锁重试后再弹出 UAC。
-func needsWindowsElevation(targetDir string) bool {
-	return needsWindowsElevationWithProbe(targetDir, os.CreateTemp)
-}
-
-func needsWindowsElevationWithProbe(targetDir string, createTemp func(dir, pattern string) (*os.File, error)) bool {
-	f, err := createTemp(targetDir, ".tunnelkit-write-probe-*")
-	if err != nil {
-		return errors.Is(err, os.ErrPermission)
+func removeUnlockedWindowsBackups(targetDir string, names []string) {
+	for _, name := range names {
+		if _, err := os.Lstat(filepath.Join(targetDir, name)); err == nil {
+			oldPath := filepath.Join(targetDir, name+".old")
+			_ = retryReplaceOnTransient(func() error {
+				return removeIfExists(oldPath)
+			})
+		}
 	}
-	probePath := f.Name()
-	_ = f.Close()
-	_ = retryReplaceOnTransient(func() error {
-		return removeIfExists(probePath)
-	})
-	return false
 }
 
 func startDetachedProcess(exePath, workDir string, args []string) error {
@@ -89,43 +142,4 @@ func startDetachedProcess(exePath, workDir string, args []string) error {
 	}
 	_ = cmd.Process.Release()
 	return nil
-}
-
-func replaceWindowsFilesElevated(ctx context.Context, stageDir, targetDir string, files []string) error {
-	expectedSums := make(map[string]string, len(files))
-	for _, name := range files {
-		sum, err := fileSHA256Hex(filepath.Join(stageDir, name))
-		if err != nil {
-			return fmt.Errorf("校验暂存更新文件失败: %w", err)
-		}
-		expectedSums[name] = sum
-	}
-	scriptPath := filepath.Join(stageDir, "apply-update.cmd")
-	okSentinel := filepath.Join(stageDir, "done.ok")
-	errSentinel := filepath.Join(stageDir, "done.err")
-
-	content := buildWindowsFileUpdateWithHelperSync(
-		stageDir,
-		targetDir,
-		files,
-		okSentinel,
-		errSentinel,
-		filepath.Join(targetDir, "tunnelkit-helper.exe"),
-		expectedSums,
-	)
-	if err := os.WriteFile(scriptPath, []byte(content), 0o700); err != nil {
-		return fmt.Errorf("准备更新脚本失败: %w", err)
-	}
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// 使用 targetDir 作为提权子进程工作目录，避免从普通用户可写的 stageDir 解析相对路径或 DLL。
-	if err := runElevatedInstaller(ctx, scriptPath, targetDir); err != nil {
-		return err
-	}
-	if _, err := os.Stat(okSentinel); err == nil {
-		return nil
-	}
-	return errors.New("管理员授权更新失败")
 }

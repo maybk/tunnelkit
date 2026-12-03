@@ -77,6 +77,10 @@ func buildPOSIXFileUpdateWithHelperSync(
 		)
 	}
 	lines = append(lines, "trap - EXIT HUP INT TERM")
+	for _, name := range names {
+		oldQ := shellQuote(path.Join(targetDir, name+".old"))
+		lines = append(lines, "rm -f "+oldQ+" || true")
+	}
 	if helperExe != "" {
 		helperQ := shellQuote(helperExe)
 		lines = append(lines, "if [ -x "+helperQ+" ]; then "+privilege.ShellQuoteCommand(helperExe, []string{"install"})+" >/dev/null 2>&1 || true; fi")

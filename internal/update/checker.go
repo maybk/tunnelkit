@@ -165,10 +165,13 @@ func WithUpdateFinishedHook(fn func(restarting bool)) Option {
 	}
 }
 
-// WithSelfUpdateCapable 显式指定当前运行环境是否满足原地自更新条件（如 macOS .app 形态或非只读挂载）。
-func WithSelfUpdateCapable(capable bool) Option {
+// WithInstallMode 指定当前进程所属的安装形态（原地替换、Windows NSIS 安装版或不支持自更新的托管/只读形态）。
+func WithInstallMode(mode InstallMode) Option {
 	return func(c *Checker) {
-		c.selfUpdateCapable = capable
+		switch mode {
+		case InstallModeInPlace, InstallModeWindowsInstaller, InstallModeUnsupported:
+			c.installMode = mode
+		}
 	}
 }
 
@@ -183,6 +186,7 @@ type Checker struct {
 	version             string
 	goos                string
 	goarch              string
+	installMode         InstallMode
 	proxyPrefix         string
 	httpClient          *http.Client
 	releaseURLs         []string
@@ -196,7 +200,6 @@ type Checker struct {
 	progressListener    ProgressFunc
 	restartHandler      func(restartFn func() error) error
 	updateFinishedHook  func(restarting bool)
-	selfUpdateCapable   bool
 
 	mu             sync.Mutex
 	revision       uint64
@@ -232,12 +235,12 @@ func NewChecker(version string, opts ...Option) *Checker {
 		version:             version,
 		goos:                runtime.GOOS,
 		goarch:              runtime.GOARCH,
+		installMode:         InstallModeInPlace,
 		proxyPrefix:         defaultProxyPrefix,
 		httpClient:          &http.Client{Timeout: 15 * time.Second, CheckRedirect: safeRedirectPolicy},
 		applier:             applyPlatformUpdate,
 		releaseURLValidator: IsValidReleaseURL,
 		assetURLValidator:   IsValidAssetDownloadURL,
-		selfUpdateCapable:   true,
 	}
 	for _, opt := range opts {
 		if opt != nil {

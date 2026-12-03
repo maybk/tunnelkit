@@ -1,33 +1,35 @@
 # 版本检查与应用内更新 (`internal/update`)
 
-负责官方版本检查、平台安装包匹配、SHA-256 校验、三端原地替换回滚与进程重启交接。
+负责官方版本检查、安装形态识别、安装包校验下载与三端自更新执行。
 
 ## 目录结构
 
-- `checker.go`：更新检查器装配、并发请求复用、HTTPS 防降级、更新检查调度与官方地址白名单校验。
-- `release_source.go`：官方 GitHub Release 接口拉取、接口异常重定向降级、平台安装包匹配与官方 `SHA256SUMS.txt` 校验和获取。
-- `state.go`：更新阶段枚举、状态快照推导、单调修订号维护与无锁状态广播。
-- `version.go`：语义化版本号解析、归一化与新旧比较。
-- `updater.go`：两段式应用内更新状态机（下载暂存、取消控制、二次校验安装、维护钩子协调与资源清理）。
-- `shutdown.go`：退出前更新门禁，阻断新更新，取消下载或等待校验与安装结束。
-- `download.go`：安装包候选源生成与流式下载（加速镜像优先、校验失败回退官方源）、进度节流与 SHA-256 校验。
-- `archive.go`：ZIP / `.tar.gz` 归档安全解压、受限体积写入与文件 SHA-256 计算。
-- `replace.go`：原地更新环境判定、备份与暂存产物清理、多组件备份替换回滚及瞬时占用退避重试。
-- `replace_windows.go`：Windows 文件替换瞬时占用错误识别。
-- `replace_other.go`：非 Windows 平台的瞬时替换错误默认桩。
-- `script_sh.go`：生成含受保护目录二次校验与备份保护的 `sh` 替换回滚及 macOS 重启脚本。
-- `script_cmd.go`：生成含受保护目录二次校验与备份保护的 `cmd.exe` 替换与回滚脚本。
-- `apply_darwin.go`：macOS `.dmg` 挂载校验、`.app` 原子替换、失败回滚、`osascript` 提权与重启交接。
-- `apply_linux.go`：Linux 客户端与 `tunnelkit-helper` 备份替换、失败回滚、辅助组件同步与 `pkexec` 提权。
-- `apply_windows.go`：Windows 客户端与辅助程序分阶段替换、失败回滚及服务同步刷新。
-- `apply_unsupported.go`：不支持平台入口。
-- `apply_elevated_windows.go`：Windows 受限安装目录的 UAC 提权脚本执行。
-- `restart_parent.go`：重启参数解析，等待旧父进程退出后再继续启动。
+- `checker.go`：更新检查调度、并发复用与官方源白名单校验。
+- `release_source.go`：GitHub Release 元数据拉取、重定向降级与 `SHA256SUMS.txt` 解析。
+- `state.go`：更新阶段定义、状态快照推导与广播。
+- `version.go`：语义化版本比较与按安装形态推导发布资产名。
+- `install_mode.go`：安装形态定义、三端自更新准入判定与 Windows 安装器参数构造。
+- `install_mode_windows.go`：Windows 运行期安装形态探测（Scoop、官方安装版与目录写权限）。
+- `install_mode_other.go`：macOS / Linux 运行期安装形态判定。
+- `updater.go`：两段式下载校验、安装与维护门禁编排。
+- `shutdown.go`：应用退出前的更新取消与临界区等待门禁。
+- `download.go`：镜像优先、官方回退的流式下载与 SHA-256 校验。
+- `archive.go`：ZIP / `.tar.gz` 限额安全解压与文件摘要计算。
+- `replace.go`：多组件备份替换回滚、瞬时占用重试与残留清理。
+- `replace_windows.go`：Windows 替换瞬时错误识别与清理平台钩子。
+- `replace_other.go`：非 Windows 平台的替换错误与清理默认实现。
+- `script_sh.go`：POSIX 提权替换回滚与 macOS 重启交接脚本生成。
+- `apply_darwin.go`：macOS `.dmg` 挂载校验、`.app` 原子替换与重启。
+- `apply_linux.go`：Linux 归档替换、辅助组件同步与提权回退。
+- `apply_windows.go`：Windows 官方安装版被动升级与可写便携版原地替换。
+- `apply_unsupported.go`：不支持平台的更新占位实现。
+- `restart_parent.go`：重启参数解析与等待旧父进程退出。
 
 ## 开发规范
 
-- **官方单向信任与先校验后停机**：版本元数据与 `SHA256SUMS.txt` 仅直连官方源（接口异常自动降级官方重定向），加速镜像仅用于下载安装包且校验失败自动回退官方源；须先完成下载与 SHA-256 校验，再停止活动 VPN 会话。
-- **事务回滚与备份保护**：任一步骤失败须逆序还原 `.old` / `.bak` 备份；主目标缺失时不得删除唯一残留备份；重启交接须在主程序入口优先等待旧父进程退出。
+- **官方单向信任**：元数据与 `SHA256SUMS.txt` 仅直连官方源，加速镜像仅用于下载安装包；须先完成下载校验再停用活动 VPN。
+- **形态分流与提权边界**：Windows 仅官方安装版提权调用安装程序升级，可写便携版原地替换，Scoop 及只读目录仅引导手动下载；严禁特权进程清理用户临时目录。
+- **原子回滚与备份保护**：替换失败须逆序还原备份，主目标缺失时保留唯一残留备份，重启与安装前须等待旧进程退出。
 
 ## 验证
 

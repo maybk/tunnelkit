@@ -285,8 +285,10 @@ if [ ! -f "$windows_helper_smoke" ] ||
   ! grep -Fq 'scripts/smoke_windows_helper.ps1 -InstallerPath "dist/tunnelkit-$env:APP_VERSION-windows-amd64-setup.exe"' "$release_assets_workflow" ||
   ! grep -Fq 'scripts/smoke_windows_helper.ps1 -InstallerPath "dist/tunnelkit-$env:APP_VERSION-windows-arm64-setup.exe"' "$release_assets_workflow" ||
   ! grep -Fq 'TestSmokeInstalledWindowsHelperIsCurrent' "$windows_helper_smoke" ||
-  ! grep -Fq 'TestSmokeLaunchInstalledWindowsHelper' "$windows_helper_smoke"; then
-  echo "Windows releases must smoke-test both amd64 and arm64 NSIS installers and helper SCM IPC via scripts/smoke_windows_helper.ps1"
+  ! grep -Fq 'TestSmokeLaunchInstalledWindowsHelper' "$windows_helper_smoke" ||
+  ! grep -Fq '/WAITPID=' "$windows_helper_smoke" ||
+  ! grep -Fq 'tunnelkit.exe.old' "$windows_helper_smoke"; then
+  echo "Windows releases must smoke-test both amd64 and arm64 NSIS installers, upgrade .old cleanup + /WAITPID, and helper SCM IPC via scripts/smoke_windows_helper.ps1"
   exit 1
 fi
 
@@ -329,6 +331,16 @@ if [ ! -f "$nsis_script" ] ||
   ! grep -Fq '!define WAILS_WIN10_REQUIRED "$(MSG_WIN10_REQUIRED)"' "$nsis_script" ||
   ! grep -Fq '!define WAILS_ARCHITECTURE_NOT_SUPPORTED "$(MSG_ARCH_NOT_SUPPORTED)"' "$nsis_script" ||
   ! grep -Fq '!define WAILS_INSTALL_WEBVIEW_DETAILPRINT "$(MSG_INSTALL_WEBVIEW2)"' "$nsis_script" ||
+  ! grep -Fq 'Function SkipIfPassive' "$nsis_script" ||
+  ! grep -Fq '"/UPDATE"' "$nsis_script" ||
+  ! grep -Fq '"/P"' "$nsis_script" ||
+  ! grep -Fq '"/WAITPID="' "$nsis_script" ||
+  ! grep -Fq 'SetAutoClose true' "$nsis_script" ||
+  ! grep -Fq 'Function .onInstSuccess' "$nsis_script" ||
+  ! grep -Fq 'kernel32::OpenProcess' "$nsis_script" ||
+  ! grep -Fq 'kernel32::WaitForSingleObject' "$nsis_script" ||
+  ! grep -Fq 'tunnelkit.waitFileUnlocked' "$nsis_script" ||
+  ! grep -Fq 'Delete "$INSTDIR\*.old"' "$nsis_script" ||
   grep -Fq 'MUI_FINISHPAGE_NOAUTOCLOSE' "$nsis_script" ||
   grep -Fq 'ShowInstDetails show' "$nsis_script" ||
   grep -Fq 'nsExec::ExecToLog' "$nsis_script"; then

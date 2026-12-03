@@ -23,11 +23,19 @@ func TestBuildPOSIXFileUpdatePortableGeneration(t *testing.T) {
 	for _, want := range []string{
 		"'/usr/bin/install' -m 0755 '/tmp/stage/tunnelkit' '/usr/bin/tunnelkit.new'",
 		"'/usr/bin/install' -m 0755 '/tmp/stage/tunnelkit-helper' '/usr/bin/tunnelkit-helper.new'",
+		"rm -f '/usr/bin/tunnelkit.old' || true",
+		"rm -f '/usr/bin/tunnelkit-helper.old' || true",
 		"if [ -x '/usr/bin/tunnelkit-helper' ]; then '/usr/bin/tunnelkit-helper' 'install' >/dev/null 2>&1 || true; fi",
 	} {
 		if !strings.Contains(posixScript, want) {
 			t.Fatalf("expected POSIX update script to contain %q, got:\n%s", want, posixScript)
 		}
+	}
+	trapOffIdx := strings.LastIndex(posixScript, "trap - EXIT HUP INT TERM")
+	rmOldIdx := strings.Index(posixScript, "rm -f '/usr/bin/tunnelkit.old' || true")
+	syncIdx := strings.Index(posixScript, "if [ -x '/usr/bin/tunnelkit-helper' ]; then")
+	if trapOffIdx <= 0 || rmOldIdx <= trapOffIdx || syncIdx <= rmOldIdx {
+		t.Fatalf("expected trap-off -> rm .old -> helper sync order, got trapOff=%d rmOld=%d sync=%d", trapOffIdx, rmOldIdx, syncIdx)
 	}
 	if strings.Contains(posixScript, `\`) {
 		t.Fatalf("expected POSIX update script not to contain Windows backslashes:\n%s", posixScript)
@@ -126,6 +134,11 @@ func TestBuildPOSIXFileUpdateSuccessAndRollback(t *testing.T) {
 	gotHelper, _ = os.ReadFile(filepath.Join(targetDir, "tunnelkit-helper"))
 	if string(gotGUI) != "new-gui" || string(gotHelper) != "new-helper" {
 		t.Fatalf("unexpected updated contents: gui=%q helper=%q", gotGUI, gotHelper)
+	}
+	for _, leftover := range []string{"tunnelkit.old", "tunnelkit-helper.old", "tunnelkit.new", "tunnelkit-helper.new"} {
+		if _, err := os.Stat(filepath.Join(targetDir, leftover)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed after successful POSIX update, err=%v", leftover, err)
+		}
 	}
 
 	helperPath := filepath.Join(targetDir, "tunnelkit-helper")

@@ -21,3 +21,11 @@ func isWindowsTransientReplaceErr(err error) bool {
 		errors.Is(err, errorLockViolation) ||
 		errors.Is(err, errorUserMappedFile)
 }
+
+func canCleanDirectoryBackups(dir string) bool {
+	return isWindowsDirWritable(dir)
+}
+
+func cleanupPlatformTempArtifacts() {
+	cleanStaleInstallerDirs(os.TempDir())
+}

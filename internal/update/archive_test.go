@@ -181,6 +181,9 @@ func TestExtractArchiveAndAtomicReplaceHelpers(t *testing.T) {
 	if !CanInstallInPlace("windows", `C:\Program Files\TunnelKit\tunnelkit.exe`, "", "") {
 		t.Fatal("expected windows exe to support in-place self-update")
 	}
+	if CanInstallInPlace("windows", `C:\Users\alice\scoop\apps\tunnelkit\1.1.6\tunnelkit.exe`, "", "") {
+		t.Fatal("expected windows Scoop-managed path to be blocked from in-place self-update")
+	}
 	for _, allowedLinux := range []string{
 		"/usr/local/bin/tunnelkit",
 		"/opt/tunnelkit/tunnelkit",

@@ -72,6 +72,37 @@ try {
         throw "TestSmokeLaunchInstalledWindowsHelper failed with exit code $LASTEXITCODE"
     }
 
+    Write-Host "==> Verifying NSIS upgrade removes legacy .old files and respects /WAITPID"
+    $legacyBackups = @("tunnelkit.exe.old", "tunnelkit-helper.exe.old", "wintun.dll.old")
+    foreach ($backup in $legacyBackups) {
+        Set-Content -LiteralPath (Join-Path $installDir $backup) -Value "legacy-backup" -Encoding Ascii
+    }
+    $shellExe = (Get-Process -Id $PID).Path
+    $waitTarget = Start-Process -FilePath $shellExe -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Milliseconds 600") -PassThru
+    $upgradeProc = Start-Process -FilePath $resolvedInstaller -ArgumentList @("/S", "/WAITPID=$($waitTarget.Id)", "/D=$installDir") -Wait -PassThru
+    if ($upgradeProc.ExitCode -ne 0) {
+        throw "NSIS silent upgrade failed with exit code $($upgradeProc.ExitCode)"
+    }
+    if (-not $waitTarget.HasExited) {
+        $waitTarget.WaitForExit(5000) | Out-Null
+        throw "NSIS upgrade did not wait for /WAITPID process $($waitTarget.Id) to exit"
+    }
+    foreach ($backup in $legacyBackups) {
+        $backupPath = Join-Path $installDir $backup
+        if (Test-Path -LiteralPath $backupPath) {
+            throw "Expected legacy backup to be removed during upgrade: $backupPath"
+        }
+    }
+    $upgradeProps = Get-ItemProperty -LiteralPath $uninstallRegPath -ErrorAction Stop
+    if ($upgradeProps.InstallLocation -ne $installDir -or [string]::IsNullOrWhiteSpace($upgradeProps.DisplayVersion)) {
+        throw "Expected InstallLocation='$installDir' and non-empty DisplayVersion after upgrade on $uninstallRegPath"
+    }
+    $upgradedSvc = Get-Service -Name "TunnelKitHelper" -ErrorAction Stop
+    if ($upgradedSvc.StartType -ne [System.ServiceProcess.ServiceStartMode]::Manual -or
+        $upgradedSvc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+        throw "Expected TunnelKitHelper Manual/Stopped after upgrade, got $($upgradedSvc.StartType)/$($upgradedSvc.Status)"
+    }
+
     $uninstaller = Join-Path $installDir "uninstall.exe"
     Write-Host "==> Running silent NSIS uninstaller: $uninstaller"
     $uninstallProc = Start-Process -FilePath $uninstaller -ArgumentList @("/S", "_?=$installDir") -Wait -PassThru

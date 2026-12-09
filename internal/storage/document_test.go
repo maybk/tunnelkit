@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"testing"
 )
 
@@ -10,11 +11,11 @@ func TestDocumentVersionBelongsToItsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := DecodeDocument(raw, 1); err == nil {
-		t.Fatal("different owner format accepted")
+	if _, err := DecodeDocument(raw, 1); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatalf("DecodeDocument(wrong version) err = %v, want ErrUnsupportedVersion", err)
 	}
-	payload, legacy, err := DecodeDocument(raw, 2)
-	if err != nil || legacy {
+	payload, err := DecodeDocument(raw, 2)
+	if err != nil {
 		t.Fatal("current version failed", err)
 	}
 	var got []string
@@ -23,16 +24,18 @@ func TestDocumentVersionBelongsToItsOwner(t *testing.T) {
 	}
 }
 
-func TestDocumentRecognizesOnlyUnversionedLegacyData(t *testing.T) {
-	for _, raw := range []string{`[]`, `{"profile-id":{"nonce":"synthetic","ciphertext":"synthetic"}}`} {
-		payload, legacy, err := DecodeDocument([]byte(raw), 1)
-		if err != nil || !legacy || string(payload) != raw {
-			t.Fatal("legacy format changed", err)
-		}
-	}
-	for _, raw := range []string{`{"schemaVersion":0,"data":[]}`, `{"schemaVersion":null,"data":[]}`, `{"schemaVersion":1}`, `{"schemaVersion":1,"data":null}`} {
-		if _, _, err := DecodeDocument([]byte(raw), 1); err == nil {
-			t.Fatal("invalid versioned document accepted")
+func TestDocumentRejectsUnversionedAndMalformedEnvelopes(t *testing.T) {
+	for _, raw := range []string{
+		`[]`,
+		`{"profile-id":{"nonce":"synthetic","ciphertext":"synthetic"}}`,
+		`{"schemaVersion":0,"data":[]}`,
+		`{"schemaVersion":null,"data":[]}`,
+		`{"schemaVersion":1}`,
+		`{"schemaVersion":1,"data":null}`,
+		`{"schemaVersion":1,"data":[],"extra":true}`,
+	} {
+		if _, err := DecodeDocument([]byte(raw), 1); err == nil {
+			t.Fatalf("invalid document %s accepted", raw)
 		}
 	}
 }
@@ -55,18 +58,17 @@ func TestStripUTF8BOMAndDecodeDocumentWithBOM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, legacy, err := DecodeDocument(append(append([]byte(nil), bom...), versioned...), 1)
-	if err != nil || legacy {
-		t.Fatalf("DecodeDocument with BOM versioned = (legacy=%v, err=%v)", legacy, err)
+	payload, err := DecodeDocument(append(append([]byte(nil), bom...), versioned...), 1)
+	if err != nil {
+		t.Fatalf("DecodeDocument with BOM failed: %v", err)
 	}
 	var got map[string]string
 	if err := json.Unmarshal(payload, &got); err != nil || got["k"] != "v" {
 		t.Fatalf("unexpected decoded payload: %v, err=%v", got, err)
 	}
 
-	legacyRaw := append(append([]byte(nil), bom...), []byte(`["item"]`)...)
-	legacyPayload, legacyFlag, err := DecodeDocument(legacyRaw, 1)
-	if err != nil || !legacyFlag || string(legacyPayload) != `["item"]` {
-		t.Fatalf("DecodeDocument with BOM legacy = (%q, legacy=%v, err=%v)", string(legacyPayload), legacyFlag, err)
+	unversioned := append(append([]byte(nil), bom...), []byte(`["item"]`)...)
+	if _, err := DecodeDocument(unversioned, 1); err == nil {
+		t.Fatal("expected unversioned BOM payload to be rejected")
 	}
 }

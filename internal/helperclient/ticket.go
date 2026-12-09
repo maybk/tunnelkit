@@ -3,9 +3,9 @@
 package helperclient
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
-	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -15,9 +15,13 @@ import (
 	"tunnelkit/internal/storage"
 )
 
-const maxTicketFileBytes = 16 << 10 // 16 KiB
+const (
+	ticketSchemaVersion = 1
+	minTicketProtocol   = 2
+	maxTicketFileBytes  = 16 << 10 // 16 KiB
+)
 
-// Ticket 保存跨 GUI 重启重新接入运行中 helper 所需的会话凭据（~/.tunnelkit/run/session.json）。
+// Ticket 保存跨 GUI 重启重新接入运行中 helper 所需的会话凭据（~/.tunnelkit/state/session.json）。
 type Ticket struct {
 	Protocol    int                `json:"protocol,omitzero"`
 	Endpoint    string             `json:"endpoint"`
@@ -32,17 +36,19 @@ type Ticket struct {
 // TicketStore 负责加密持久化与清理 helper IPC 会话凭据。
 type TicketStore struct {
 	mu        sync.Mutex
+	rootDir   string
 	path      string
 	sealer    *credentials.Sealer
 	openFile  func(string) (storage.RegularFile, error)
-	writeFile func(string, []byte, os.FileMode) error
+	writeFile func(string, []byte) error
 }
 
 // NewTicketStore 创建会话凭据仓库。
 func NewTicketStore(rootDir string) *TicketStore {
 	return &TicketStore{
-		path:   storage.TicketPath(rootDir),
-		sealer: credentials.New(rootDir),
+		rootDir: rootDir,
+		path:    storage.TicketPath(rootDir),
+		sealer:  credentials.New(rootDir),
 	}
 }
 
@@ -53,25 +59,11 @@ func (s *TicketStore) open(path string) (storage.RegularFile, error) {
 	return storage.OpenRegularNoFollow(path)
 }
 
-func (s *TicketStore) write(path string, data []byte, perm os.FileMode) error {
+func (s *TicketStore) write(path string, data []byte) error {
 	if s.writeFile != nil {
-		return s.writeFile(path, data, perm)
+		return s.writeFile(path, data)
 	}
-	return storage.WritePrivateFile(path, data)
-}
-
-// PrepareStorage 在会话票据文件已存在且权限过宽时静默收紧其访问权限，绝不提前创建文件。
-func (s *TicketStore) PrepareStorage() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if storage.HasBroadPermissions(s.path) {
-		if err := storage.RestrictPrivateFile(s.path); err != nil {
-			slog.Warn("收紧会话票据文件权限失败", "error", err)
-		}
-	}
+	return storage.WriteManagedFile(s.rootDir, path, data)
 }
 
 // HasPending 判断是否存在待接管或待清理的会话票据文件，不触发密钥初始化或密文解封。
@@ -96,7 +88,7 @@ func (s *TicketStore) saveLocked(t Ticket) error {
 	if t.Protocol == 0 {
 		t.Protocol = ipc.ProtocolVersion
 	}
-	if t.Protocol < 1 || t.Protocol > ipc.ProtocolVersion {
+	if t.Protocol < minTicketProtocol || t.Protocol > ipc.ProtocolVersion {
 		return ErrProtocolMismatch
 	}
 	sealed, err := s.sealer.Encrypt(t.Token)
@@ -108,10 +100,10 @@ func (s *TicketStore) saveLocked(t Ticket) error {
 	if err != nil {
 		return err
 	}
-	return s.write(s.path, append(data, '\n'), 0o600)
+	return s.write(s.path, append(data, '\n'))
 }
 
-// Load 读取并解密已保存的会话凭据。
+// Load 只读加载并解密已保存的当前格式会话凭据。
 func (s *TicketStore) Load() (Ticket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,21 +111,44 @@ func (s *TicketStore) Load() (Ticket, error) {
 	if err != nil {
 		return Ticket{}, err
 	}
-	t, migrate, err := s.decodeTicket(data)
+	t, err := s.decodeTicket(data)
 	if err != nil {
 		return Ticket{}, err
-	}
-	if migrate {
-		if err := s.saveLocked(t); err != nil {
-			return Ticket{}, err
-		}
 	}
 	t.SealedToken = credentials.Sealed{}
 	return t, nil
 }
 
-// readTicketBytes 校验并有界读取常规会话票据文件，返回前确保关闭读取句柄，
-// 避免 Windows 在执行迁移原子重命名（MoveFileExW）时因句柄占用报错。
+func (s *TicketStore) decodeTicket(data []byte) (Ticket, error) {
+	if len(bytes.TrimSpace(storage.StripUTF8BOM(data))) == 0 {
+		return Ticket{}, errors.New("empty session ticket")
+	}
+	payload, err := storage.DecodeDocument(data, ticketSchemaVersion)
+	if err != nil {
+		return Ticket{}, err
+	}
+	t, err := ipc.DecodeStrict[Ticket](payload)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if t.Protocol < minTicketProtocol || t.Protocol > ipc.ProtocolVersion {
+		return Ticket{}, ErrProtocolMismatch
+	}
+	if strings.TrimSpace(t.Endpoint) == "" || t.SealedToken.Nonce == "" || t.SealedToken.Ciphertext == "" {
+		return Ticket{}, errors.New("invalid session ticket")
+	}
+	t.Token, err = s.sealer.Decrypt(t.SealedToken)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if strings.TrimSpace(t.Token) == "" {
+		return Ticket{}, errors.New("invalid session ticket")
+	}
+	return t, nil
+}
+
+// readTicketBytes 校验并有界读取常规会话票据文件，返回前确保关闭句柄，
+// 避免 Windows 后续覆写或删除票据文件时因句柄残留报错。
 func (s *TicketStore) readTicketBytes() ([]byte, error) {
 	f, err := s.open(s.path)
 	if err != nil {

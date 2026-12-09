@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"tunnelkit/fortivpn"
-	"tunnelkit/internal/helperclient"
 )
 
 // Disconnect 断开当前活动连接（通过已建立的 IPC 通道通知 helper，无需再次弹出管理员授权）。
@@ -58,12 +57,6 @@ func (s *Service) disconnectLocked(ctx context.Context) error {
 		if err := s.waitForHelperOrFail(ctx, curState.ProfileID, curState.ProfileName); err != nil {
 			return err
 		}
-		if handled, err := s.recoverLegacyNetwork(ctx, helperclient.Ticket{
-			ProfileID:   curState.ProfileID,
-			ProfileName: curState.ProfileName,
-		}); handled {
-			return err
-		}
 		if err := s.tickets.Clear(); err != nil {
 			return err
 		}
@@ -103,15 +96,6 @@ func (s *Service) disconnectLocked(ctx context.Context) error {
 	}
 	if final := s.State(); final.Error != nil {
 		return errors.New(final.Error.Message)
-	}
-	if ticket, err := s.tickets.Load(); err == nil {
-		// 旧协议的无错误终态不保证网络已恢复，必须检查遗留记录后再清除票据。
-		if ticket.Protocol == 1 {
-			return s.finishSession(ctx, nil, &fortivpn.Event{Phase: fortivpn.PhaseDisconnected}, ticket)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		s.failDisconnect(curState.ProfileID, curState.ProfileName, errSessionRead())
-		return err
 	}
 	s.detachConn()
 	if err := s.tickets.Clear(); err != nil {

@@ -27,7 +27,7 @@ func (s *Service) InUse(profileID string) bool {
 	if !errors.Is(err, os.ErrNotExist) {
 		return curProfileID == profileID
 	}
-	return s.hasLegacyJournal() && curProfileID == profileID
+	return false
 }
 
 // SyncSavedProfile 在配置保存或信任证书后同步名称，并在无待恢复会话时清除已过期的连接错误。
@@ -71,5 +71,5 @@ func (s *Service) ForgetProfile(profileID string) {
 }
 
 func (s *Service) hasPendingRecovery() bool {
-	return s.tickets.HasPending() || s.hasLegacyJournal()
+	return s.tickets.HasPending()
 }

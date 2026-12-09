@@ -10,7 +10,7 @@ import (
 	"tunnelkit/internal/ipc"
 )
 
-// Recover 在应用启动时通过 run/session.json 重新接入正在运行的 helper，或静默清理失效会话。
+// Recover 在应用启动时通过 state/session.json 重新接入正在运行的 helper，或静默清理失效会话。
 func (s *Service) Recover(ctx context.Context) State {
 	release, err := s.begin()
 	if err != nil {
@@ -18,7 +18,6 @@ func (s *Service) Recover(ctx context.Context) State {
 	}
 	defer release()
 
-	s.tickets.PrepareStorage()
 	ticket, err := s.tickets.Load()
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -27,9 +26,6 @@ func (s *Service) Recover(ctx context.Context) State {
 				Phase:  fortivpn.PhaseDisconnected,
 				Error:  errSessionRead(),
 			})
-		}
-		if handled, _ := s.recoverLegacyNetwork(ctx, helperclient.Ticket{}); handled {
-			return s.State()
 		}
 		return s.setState(State{
 			Status: StatusDisconnected,
@@ -55,7 +51,7 @@ func (s *Service) recordAttachOrRecoverFailure(ticket helperclient.Ticket, recov
 		return
 	}
 	if st := s.State(); st.Status != StatusDisconnected || st.Error == nil {
-		s.failDisconnect(ticket.ProfileID, ticket.ProfileName, errNetworkRecoveryFailed(false, err))
+		s.failDisconnect(ticket.ProfileID, ticket.ProfileName, errNetworkRecoveryFailed(err))
 	}
 }
 
@@ -66,9 +62,6 @@ func (s *Service) attachOrRecoverTicket(ctx context.Context, ticket helperclient
 	if attachErr != nil {
 		if !ipc.EndpointUnavailable(attachErr) {
 			return nil, nil, false, attachErr
-		}
-		if ticket.Protocol == 1 {
-			return nil, nil, true, s.finishSession(ctx, nil, &fortivpn.Event{Phase: fortivpn.PhaseDisconnected}, ticket)
 		}
 		return nil, nil, true, s.recoverNetwork(ctx, ticket)
 	}

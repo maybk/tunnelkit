@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -34,37 +33,6 @@ func NewStore(rootDir string) *Store {
 		settingsPath: storage.SettingsPath(rootDir),
 		secrets:      newSecretVault(rootDir),
 	}
-}
-
-// PrepareStorage 在应用启动时无感迁移旧版主密钥并收紧已存在数据目录、配置、设置与凭据文件的访问权限；
-// 对尚未初始化的空目录不做任何写入。
-func (s *Store) PrepareStorage() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.hasInitializedStorage() {
-		if err := storage.RestrictPrivateDir(s.rootDir); err != nil {
-			slog.Warn("收紧数据目录访问权限失败", "error", err)
-		}
-		if err := storage.MarkDataDirNoIndex(s.rootDir); err != nil {
-			slog.Warn("标记数据目录免索引失败", "error", err)
-		}
-	}
-	s.secrets.prepareStorage()
-	tightenPrivateFileIfBroad(s.path, "配置文件")
-	tightenPrivateFileIfBroad(s.settingsPath, "应用设置文件")
-}
-
-func (s *Store) hasInitializedStorage() bool {
-	for _, p := range []string{s.path, s.settingsPath, s.secrets.secretsPath, s.secrets.sealer.KeyPath()} {
-		if _, err := os.Lstat(p); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Store) persistProfiles(profiles []Profile) error {
@@ -203,7 +171,6 @@ func (s *Store) Save(in Input) (Profile, error) {
 		}
 		return Profile{}, err
 	}
-	_ = storage.MarkDataDirNoIndex(s.rootDir)
 	return item, nil
 }
 

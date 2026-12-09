@@ -1,8 +1,6 @@
 package helperclient
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"io/fs"
 	"os"
@@ -64,86 +62,6 @@ func TestTicketStoreSaveEncryptsTokenAndLoadDecrypts(t *testing.T) {
 	}
 }
 
-func TestTicketStoreMigratesLegacyTokenBeforeReturning(t *testing.T) {
-	root := t.TempDir()
-	store := NewTicketStore(root)
-	legacy := map[string]any{"endpoint": "/tmp/isolated-helper.sock", "token": "synthetic-legacy-session", "pid": 12345, "profileId": "legacy-profile"}
-	data, _ := json.Marshal(legacy)
-	if err := os.MkdirAll(filepath.Dir(store.path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(store.path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Token != legacy["token"] || got.Protocol != 1 {
-		t.Fatal("legacy session identity was not preserved")
-	}
-	raw, err := os.ReadFile(store.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), legacy["token"].(string)) {
-		t.Fatal("migration left a plaintext session token")
-	}
-	again, err := store.Load()
-	if err != nil || again != got {
-		t.Fatal("migrated ticket did not survive another restart")
-	}
-	after, _ := os.ReadFile(store.path)
-	if string(after) != string(raw) {
-		t.Fatal("current ticket was needlessly migrated again")
-	}
-	var version struct {
-		SchemaVersion int `json:"schemaVersion"`
-	}
-	if err := json.Unmarshal(raw, &version); err != nil || version.SchemaVersion != 1 {
-		t.Fatal("ticket migration did not persist the format version", err)
-	}
-}
-
-func TestTicketStoreMigratesEarlierEncryptedProtocol(t *testing.T) {
-	root := t.TempDir()
-	store := NewTicketStore(root)
-	ticket := Ticket{Endpoint: "/tmp/synthetic-encrypted-session", Token: "synthetic-encrypted-token"}
-	if err := store.Save(ticket); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(store.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var envelope struct {
-		Data jsontext.Value `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		t.Fatal(err)
-	}
-	var stored map[string]jsontext.Value
-	if err := json.Unmarshal(envelope.Data, &stored); err != nil {
-		t.Fatal(err)
-	}
-	delete(stored, "protocol")
-	raw, err = json.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storage.WriteFile(store.path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := store.Load()
-	if err != nil || got.Protocol != 2 || got.Token != ticket.Token {
-		t.Fatal("earlier encrypted identity was not preserved", err)
-	}
-	again, err := store.Load()
-	if err != nil || again != got {
-		t.Fatal("protocol migration did not persist", err)
-	}
-}
-
 func TestFutureTicketSchemaDoesNotChangeSavedSession(t *testing.T) {
 	store := NewTicketStore(t.TempDir())
 	raw := []byte(`{"schemaVersion":99,"data":{}}`)
@@ -153,7 +71,7 @@ func TestFutureTicketSchemaDoesNotChangeSavedSession(t *testing.T) {
 	if _, err := store.Load(); err == nil {
 		t.Fatal("future ticket accepted")
 	}
-	if _, err := os.Stat(storage.SecretKeyPath(filepath.Dir(filepath.Dir(store.path)))); err == nil {
+	if _, err := os.Stat(storage.SecretKeyPath(store.rootDir)); err == nil {
 		t.Fatal("future version created a key")
 	}
 	after, _ := os.ReadFile(store.path)
@@ -162,28 +80,10 @@ func TestFutureTicketSchemaDoesNotChangeSavedSession(t *testing.T) {
 	}
 }
 
-func TestFailedTicketMigrationDoesNotExposeTokenOrOverwriteSource(t *testing.T) {
-	root := t.TempDir()
-	store := NewTicketStore(root)
-	raw := []byte(`{"endpoint":"/tmp/synthetic-session","token":"synthetic-token","pid":12345}`)
-	if err := storage.WriteFile(store.path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := storage.WriteFile(storage.SecretKeyPath(root), []byte("invalid-existing-key"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := store.Load()
-	if err == nil || got.Token != "" {
-		t.Fatal("failed migration returned a session token")
-	}
-	after, _ := os.ReadFile(store.path)
-	if string(after) != string(raw) {
-		t.Fatal("failed migration overwrote the original ticket")
-	}
-}
-
 func TestTicketStoreRejectsMalformedVersionedOrOutOfBoundsPayloads(t *testing.T) {
 	for _, raw := range []string{
+		`{"endpoint":"/tmp/s","token":"plaintext-secret","pid":123}`,
+		`{"schemaVersion":1,"data":{"protocol":1,"endpoint":"/tmp/s","sealedToken":{"nonce":"aa","ciphertext":"bb"},"pid":123}}`,
 		`{"schemaVersion":1,"data":{"protocol":1,"endpoint":"/tmp/s","token":"plaintext-secret","pid":123}}`,
 		`{"schemaVersion":1,"data":{"protocol":3,"endpoint":"/tmp/s","sealedToken":{"nonce":"aa","ciphertext":"bb"},"extra":true}}`,
 		`{"schemaVersion":1,"data":{"protocol":99,"endpoint":"/tmp/s","sealedToken":{"nonce":"aa","ciphertext":"bb"}}}`,
@@ -261,7 +161,7 @@ func (f *trackedTicketFile) Close() error {
 	return f.File.Close()
 }
 
-func TestTicketStoreClosesReadHandleBeforeMigrationRename(t *testing.T) {
+func TestTicketStoreReleasesReadHandleBeforeSave(t *testing.T) {
 	newTrackedStore := func(t *testing.T) (*TicketStore, *int) {
 		t.Helper()
 		store := NewTicketStore(t.TempDir())
@@ -274,53 +174,27 @@ func TestTicketStoreClosesReadHandleBeforeMigrationRename(t *testing.T) {
 			openHandles++
 			return &trackedTicketFile{File: rawFile, open: &openHandles}, nil
 		}
-		store.writeFile = func(p string, data []byte, perm os.FileMode) error {
+		store.writeFile = func(p string, data []byte) error {
 			if openHandles > 0 {
 				return errors.New("destination file still has an open read handle (Windows ERROR_ACCESS_DENIED)")
 			}
-			return storage.WriteFile(p, data, perm)
+			return storage.WriteManagedFile(store.rootDir, p, data)
 		}
 		return store, &openHandles
 	}
 
-	t.Run("legacy plaintext ticket migration", func(t *testing.T) {
+	t.Run("successful load releases read handle before overwrite", func(t *testing.T) {
 		store, openHandles := newTrackedStore(t)
-		legacy := []byte(`{"endpoint":"/tmp/win-lock-repro","token":"synthetic-legacy-token","pid":4242,"profileId":"p1"}`)
-		if err := storage.WriteFile(store.path, legacy, 0o600); err != nil {
+		want := Ticket{Endpoint: "/tmp/win-lock-ok", Token: "synthetic-token", ProfileID: "p1"}
+		if err := store.Save(want); err != nil {
 			t.Fatal(err)
 		}
 		got, err := store.Load()
-		if err != nil {
-			t.Fatalf("Load migration failed: %v", err)
+		if err != nil || got.Token != want.Token || *openHandles != 0 {
+			t.Fatalf("unexpected load state: got=%+v err=%v openHandles=%d", got, err, *openHandles)
 		}
-		if got.Token != "synthetic-legacy-token" || got.Protocol != 1 || *openHandles != 0 {
-			t.Fatalf("unexpected migrated state: got=%+v openHandles=%d", got, *openHandles)
-		}
-	})
-
-	t.Run("earlier encrypted protocol migration", func(t *testing.T) {
-		store, openHandles := newTrackedStore(t)
-		sealed, err := store.sealer.Encrypt("synthetic-encrypted-token")
-		if err != nil {
-			t.Fatal(err)
-		}
-		unversioned, err := json.Marshal(map[string]any{
-			"endpoint":    "/tmp/win-encrypted-repro",
-			"sealedToken": sealed,
-			"pid":         4242,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := storage.WriteFile(store.path, unversioned, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		got, err := store.Load()
-		if err != nil {
-			t.Fatalf("Load encrypted migration failed: %v", err)
-		}
-		if got.Token != "synthetic-encrypted-token" || got.Protocol != 2 || *openHandles != 0 {
-			t.Fatalf("unexpected migrated state: got=%+v openHandles=%d", got, *openHandles)
+		if err := store.Save(Ticket{Endpoint: "/tmp/win-lock-ok-2", Token: "synthetic-token-2"}); err != nil {
+			t.Fatalf("Save after Load failed: %v", err)
 		}
 	})
 
@@ -341,7 +215,7 @@ func TestTicketStoreClosesReadHandleBeforeMigrationRename(t *testing.T) {
 	})
 }
 
-func TestTicketStoreMissingKeyNoDirtyCreateBOMAndPrepareStorage(t *testing.T) {
+func TestTicketStoreMissingKeyNoDirtyCreateAndBOM(t *testing.T) {
 	root := t.TempDir()
 	store := NewTicketStore(root)
 	want := Ticket{
@@ -359,21 +233,11 @@ func TestTicketStoreMissingKeyNoDirtyCreateBOMAndPrepareStorage(t *testing.T) {
 		t.Fatalf("ReadFile ticket: %v", err)
 	}
 	bom := []byte{0xEF, 0xBB, 0xBF}
-	if err := storage.WritePrivateFile(store.path, append(bom, raw...)); err != nil {
-		t.Fatalf("WritePrivateFile BOM: %v", err)
+	if err := storage.WriteManagedFile(root, store.path, append(bom, raw...)); err != nil {
+		t.Fatalf("WriteManagedFile BOM: %v", err)
 	}
 	if got, err := store.Load(); err != nil || got != want {
 		t.Fatalf("Load BOM ticket = (%+v, %v), want %+v", got, err, want)
-	}
-
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(store.path, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		store.PrepareStorage()
-		if storage.HasBroadPermissions(store.path) {
-			t.Fatal("expected PrepareStorage to tighten session.json permissions")
-		}
 	}
 
 	if err := os.Remove(storage.SecretKeyPath(root)); err != nil {

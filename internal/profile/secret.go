@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"sync"
 
 	"tunnelkit/internal/credentials"
@@ -25,6 +24,7 @@ func (e *secretAccessError) Unwrap() error { return e.err }
 
 // secretVault 使用 credentials.Sealer 将密码加密保存在 secrets.json。
 type secretVault struct {
+	rootDir     string
 	secretsPath string
 	sealer      *credentials.Sealer
 	mu          sync.Mutex
@@ -32,6 +32,7 @@ type secretVault struct {
 
 func newSecretVault(rootDir string) *secretVault {
 	return &secretVault{
+		rootDir:     rootDir,
 		secretsPath: storage.SecretsPath(rootDir),
 		sealer:      credentials.New(rootDir),
 	}
@@ -135,16 +136,6 @@ func (v *secretVault) remove(profileID string) error {
 	return v.writeMap(secrets)
 }
 
-func (v *secretVault) prepareStorage() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	if err := v.sealer.EnsurePortable(); err != nil {
-		slog.Warn("检查或迁移主密钥失败", "error", err)
-	}
-	tightenPrivateFileIfBroad(v.secretsPath, "密码文件")
-}
-
 func (v *secretVault) readMap() (map[string]credentials.Sealed, error) {
 	data, _, err := storage.ReadRegularFileBounded(v.secretsPath, maxProfileDocumentSize)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -157,7 +148,7 @@ func (v *secretVault) readMap() (map[string]credentials.Sealed, error) {
 	if len(trimmed) == 0 {
 		return map[string]credentials.Sealed{}, nil
 	}
-	payload, _, err := storage.DecodeDocument(trimmed, secretSchemaVersion)
+	payload, err := storage.DecodeDocument(trimmed, secretSchemaVersion)
 	if err != nil {
 		return nil, fmt.Errorf("解析密码文件失败: %w", err)
 	}
@@ -176,7 +167,7 @@ func (v *secretVault) writeMap(m map[string]credentials.Sealed) error {
 	if err != nil {
 		return err
 	}
-	return storage.WritePrivateFile(v.secretsPath, append(data, '\n'))
+	return storage.WriteManagedFile(v.rootDir, v.secretsPath, append(data, '\n'))
 }
 
 func hasOtherSecretKey(existing map[string]credentials.Sealed, target string) bool {
@@ -195,44 +186,30 @@ func wrapSecretError(prefix string, err error, guardMixedKey bool) error {
 	case errors.Is(err, credentials.ErrMasterKeyMissing):
 		if guardMixedKey {
 			return &secretAccessError{
-				msg: prefix + "：检测到已有加密密码但缺少主密钥 secret.key，已阻止写入以防损坏原有密码；请恢复原 secret.key，或删除 secrets.json 后重新保存",
+				msg: prefix + "：检测到已有加密密码但缺少主密钥 secrets/secret.key，已阻止写入以防损坏原有密码；请恢复原 secrets/secret.key，或删除 secrets/secrets.json 后重新保存",
 				err: err,
 			}
 		}
 		return &secretAccessError{
-			msg: prefix + "：缺少主密钥 secret.key；跨设备复制时请将 profiles.json、secrets.json 与 secret.key 一并复制",
-			err: err,
-		}
-	case errors.Is(err, credentials.ErrLegacyKeyMigrationRequired):
-		return &secretAccessError{
-			msg: prefix + "：检测到旧版 Windows 专属主密钥；请先在原 Windows 设备升级并启动新版 TunnelKit 完成自动迁移，再复制 secrets.json 与 secret.key",
+			msg: prefix + "：缺少主密钥 secrets/secret.key；跨设备复制时请将 config/profiles.json 与整个 secrets/ 目录一并复制",
 			err: err,
 		}
 	case errors.Is(err, credentials.ErrMasterKeyInvalid):
 		return &secretAccessError{
-			msg: prefix + "：主密钥 secret.key 无效或已损坏；请从原设备重新复制，或删除损坏的 secret.key 与 secrets.json 后重新保存密码",
+			msg: prefix + "：主密钥 secrets/secret.key 无效或已损坏；请从原设备重新复制整个 secrets/ 目录，或删除损坏的 secrets/secret.key 与 secrets/secrets.json 后重新保存密码",
 			err: err,
 		}
 	case errors.Is(err, credentials.ErrDecryptFailed):
 		return &secretAccessError{
-			msg: prefix + "：密码解密失败；请确认 secrets.json 与 secret.key 来自同一设备且未被修改，或在编辑连接时重新输入密码",
+			msg: prefix + "：密码解密失败；请确认 secrets/secrets.json 与 secrets/secret.key 来自同一设备且未被修改，或在编辑连接时重新输入密码",
 			err: err,
 		}
 	case errors.Is(err, fs.ErrPermission):
 		return &secretAccessError{
-			msg: prefix + "：无权访问本地凭据文件；请检查 ~/.tunnelkit 目录下 secret.key 与 secrets.json 的读写权限",
+			msg: prefix + "：无权访问本地凭据文件；请检查 ~/.tunnelkit/secrets 目录及 secret.key 与 secrets.json 的读写权限",
 			err: err,
 		}
 	default:
 		return fmt.Errorf("%s: %w", prefix, err)
-	}
-}
-
-func tightenPrivateFileIfBroad(path, label string) {
-	if !storage.HasBroadPermissions(path) {
-		return
-	}
-	if err := storage.RestrictPrivateFile(path); err != nil {
-		slog.Warn("收紧本地文件访问权限失败", "target", label, "error", err)
 	}
 }

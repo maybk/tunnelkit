@@ -251,6 +251,57 @@ func TestBackendArchitectureBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("internal/migration stays an isolated one-way startup adapter", func(t *testing.T) {
+		migDir := filepath.Join(repoRoot, "internal", "migration")
+		err := filepath.WalkDir(migDir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			for _, imp := range parseFileImports(t, path) {
+				if strings.Contains(imp, "wailsapp/wails") ||
+					(strings.HasPrefix(imp, "tunnelkit/") && imp != "tunnelkit/internal/storage") {
+					rel, _ := filepath.Rel(repoRoot, path)
+					t.Errorf("%s imports forbidden package %q", rel, imp)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk internal/migration: %v", err)
+		}
+
+		// 除 internal/app 外，严禁任何其他生产包反向依赖 internal/migration。
+		for _, dir := range []string{filepath.Join(repoRoot, "internal"), filepath.Join(repoRoot, "cmd")} {
+			err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return walkErr
+				}
+				if d.IsDir() {
+					if path == filepath.Join(repoRoot, "internal", "app") || path == migDir {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+					return nil
+				}
+				for _, imp := range parseFileImports(t, path) {
+					if imp == "tunnelkit/internal/migration" || strings.HasPrefix(imp, "tunnelkit/internal/migration/") {
+						rel, _ := filepath.Rel(repoRoot, path)
+						t.Errorf("%s imports internal/migration (only internal/app may invoke migration)", rel)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("walk %s: %v", dir, err)
+			}
+		}
+	})
+
 	t.Run("internal/update only imports allowed lower-layer packages", func(t *testing.T) {
 		updateDir := filepath.Join(repoRoot, "internal", "update")
 		err := filepath.WalkDir(updateDir, func(path string, d fs.DirEntry, walkErr error) error {

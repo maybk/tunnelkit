@@ -176,6 +176,52 @@ func HasBroadPermissions(path string) bool {
 	return hasBroadPermissionsHandle(h)
 }
 
+// StatRegularNoFollow 以不跟随重解析点的方式检查 Windows 常规文件，拒绝目录、符号链接、联接点与挂载点。
+func StatRegularNoFollow(path string) (os.FileInfo, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, mapWindowsPathError("stat", path, err)
+	}
+	attrs, err := windows.GetFileAttributes(p)
+	if err != nil {
+		return nil, mapWindowsPathError("stat", path, err)
+	}
+	if attrs&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	return info, nil
+}
+
+// StatDirNoFollow 以不跟随重解析点的方式检查 Windows 常规目录，拒绝文件、符号链接、联接点与挂载点。
+func StatDirNoFollow(path string) (os.FileInfo, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, mapWindowsPathError("stat", path, err)
+	}
+	attrs, err := windows.GetFileAttributes(p)
+	if err != nil {
+		return nil, mapWindowsPathError("stat", path, err)
+	}
+	if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	return info, nil
+}
+
 func hasBroadPermissionsHandle(h windows.Handle) bool {
 	if !volumeSupportsPersistentACLs(h) {
 		return false

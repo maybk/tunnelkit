@@ -241,12 +241,6 @@ func (s *Service) disconnectIfActive(ctx context.Context, targetProfileID string
 	if err := s.waitForHelperOrFail(ctx, curState.ProfileID, curState.ProfileName); err != nil {
 		return false, err
 	}
-	if handled, err := s.recoverLegacyNetwork(ctx, helperclient.Ticket{
-		ProfileID:   curState.ProfileID,
-		ProfileName: curState.ProfileName,
-	}); handled {
-		return false, err
-	}
 	return false, nil
 }
 

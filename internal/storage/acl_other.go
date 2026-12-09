@@ -53,3 +53,27 @@ func HasBroadPermissions(path string) bool {
 	}
 	return (info.Mode().Perm() & 0o077) != 0
 }
+
+// StatRegularNoFollow 以不跟随符号链接的方式检查常规文件，拒绝符号链接、目录与非常规文件（如 FIFO）。
+func StatRegularNoFollow(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	return info, nil
+}
+
+// StatDirNoFollow 以不跟随符号链接的方式检查常规目录，拒绝符号链接与非目录。
+func StatDirNoFollow(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	return info, nil
+}

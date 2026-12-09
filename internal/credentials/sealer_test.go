@@ -2,7 +2,6 @@ package credentials
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"io/fs"
@@ -11,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,170 +128,15 @@ func TestSealerDecryptAndExistingKeyNeverCreateOrDeleteKey(t *testing.T) {
 	})
 }
 
-func TestSealerSeamlessLegacyKeyMigration(t *testing.T) {
-	realKey := make([]byte, masterKeySize)
-	if _, err := rand.Read(realKey); err != nil {
-		t.Fatalf("rand.Read: %v", err)
-	}
-	legacyBlob := append(append([]byte(nil), dpapiBlobHeader[:]...), realKey...)
-	legacyEncoded := base64.StdEncoding.EncodeToString(legacyBlob) + "\n"
-
-	// 先使用相同 32 字节原始密钥在另一目录生成历史密文，模拟升级前已保存的 secrets.json 密文。
-	seedRoot := t.TempDir()
-	if err := storage.WritePrivateFile(storage.SecretKeyPath(seedRoot), encodeKeyPayload(realKey)); err != nil {
-		t.Fatalf("write seed key: %v", err)
-	}
-	oldSealed, err := New(seedRoot).Encrypt("legacy-vpn-password")
-	if err != nil {
-		t.Fatalf("seed Encrypt: %v", err)
-	}
-
-	fakeUnseal := func(in []byte) ([]byte, error) {
-		if !bytes.Equal(in, legacyBlob) {
-			return nil, ErrMasterKeyInvalid
-		}
-		out := make([]byte, len(realKey))
-		copy(out, realKey)
-		return out, nil
-	}
-
-	t.Run("automatic atomic migration on read", func(t *testing.T) {
+func TestSealerRejectsNon32ByteMasterKey(t *testing.T) {
+	for _, rawLen := range []int{16, 48, 96} {
 		root := t.TempDir()
-		keyPath := storage.SecretKeyPath(root)
-		if err := storage.WritePrivateFile(keyPath, []byte(legacyEncoded)); err != nil {
-			t.Fatalf("write legacy key: %v", err)
+		badKey := bytes.Repeat([]byte{0xAB}, rawLen)
+		if err := storage.WritePrivateFile(storage.SecretKeyPath(root), []byte(base64.StdEncoding.EncodeToString(badKey)+"\n")); err != nil {
+			t.Fatalf("write invalid length key (%d): %v", rawLen, err)
 		}
-
-		var calls atomic.Int32
-		s := New(root)
-		s.unsealLegacy = func(in []byte) ([]byte, error) {
-			calls.Add(1)
-			return fakeUnseal(in)
-		}
-
-		plain, err := s.Decrypt(oldSealed)
-		if err != nil || plain != "legacy-vpn-password" {
-			t.Fatalf("Decrypt legacy key = (%q, %v)", plain, err)
-		}
-		if calls.Load() != 1 {
-			t.Fatalf("expected legacy unseal called once, got %d", calls.Load())
-		}
-
-		// 验证磁盘已无感迁移为标准 32 字节跨平台便携格式，全新无 legacy 钩子的 Sealer 即可直接解密。
-		migratedRaw, err := os.ReadFile(keyPath)
-		if err != nil {
-			t.Fatalf("ReadFile migrated secret.key: %v", err)
-		}
-		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(migratedRaw)))
-		if err != nil || !bytes.Equal(decoded, realKey) {
-			t.Fatalf("migrated key mismatch: len=%d err=%v", len(decoded), err)
-		}
-		got, err := New(root).Decrypt(oldSealed)
-		if err != nil || got != "legacy-vpn-password" {
-			t.Fatalf("fresh Sealer Decrypt after migration = (%q, %v)", got, err)
-		}
-	})
-
-	t.Run("concurrent readers migrate safely", func(t *testing.T) {
-		root := t.TempDir()
-		if err := storage.WritePrivateFile(storage.SecretKeyPath(root), []byte(legacyEncoded)); err != nil {
-			t.Fatalf("write legacy key: %v", err)
-		}
-		const workers = 6
-		var wg sync.WaitGroup
-		errs := make(chan error, workers)
-		for range workers {
-			wg.Go(func() {
-				s := New(root)
-				s.unsealLegacy = fakeUnseal
-				got, err := s.Decrypt(oldSealed)
-				if err != nil {
-					errs <- err
-					return
-				}
-				if got != "legacy-vpn-password" {
-					errs <- errors.New("unexpected decrypted password")
-				}
-			})
-		}
-		wg.Wait()
-		close(errs)
-		for err := range errs {
-			t.Fatalf("concurrent legacy migration failed: %v", err)
-		}
-		if got, err := New(root).Decrypt(oldSealed); err != nil || got != "legacy-vpn-password" {
-			t.Fatalf("post-concurrent Decrypt = (%q, %v)", got, err)
-		}
-	})
-
-	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
-		t.Run("read-only dir degrades gracefully without breaking decrypt", func(t *testing.T) {
-			root := t.TempDir()
-			if err := storage.WritePrivateFile(storage.SecretKeyPath(root), []byte(legacyEncoded)); err != nil {
-				t.Fatalf("write legacy key: %v", err)
-			}
-			if err := os.Chmod(root, 0o500); err != nil {
-				t.Fatalf("Chmod readonly dir: %v", err)
-			}
-			t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
-
-			s := New(root)
-			s.unsealLegacy = fakeUnseal
-			got, err := s.Decrypt(oldSealed)
-			if err != nil || got != "legacy-vpn-password" {
-				t.Fatalf("Decrypt in readonly dir = (%q, %v)", got, err)
-			}
-		})
-	}
-}
-
-func TestSealerDetectsUnmigratedWindowsDPAPIKey(t *testing.T) {
-	root := t.TempDir()
-	fakeDPAPI := append(append([]byte(nil), dpapiBlobHeader[:]...), bytes.Repeat([]byte{0xAB}, 64)...)
-	if err := storage.WritePrivateFile(storage.SecretKeyPath(root), []byte(base64.StdEncoding.EncodeToString(fakeDPAPI)+"\n")); err != nil {
-		t.Fatalf("write synthetic DPAPI key: %v", err)
-	}
-
-	s := New(root)
-	_, err := s.Decrypt(Sealed{Nonce: "AAAAAAAAAAAAAAAA", Ciphertext: "AAAA"})
-	if !errors.Is(err, ErrLegacyKeyMigrationRequired) || !errors.Is(err, ErrMasterKeyInvalid) {
-		t.Fatalf("Decrypt synthetic DPAPI key err = %v, want ErrLegacyKeyMigrationRequired & ErrMasterKeyInvalid", err)
-	}
-	if err := s.EnsurePortable(); !errors.Is(err, ErrLegacyKeyMigrationRequired) {
-		t.Fatalf("EnsurePortable synthetic DPAPI key err = %v, want ErrLegacyKeyMigrationRequired", err)
-	}
-}
-
-func TestSealerEnsurePortableNoOpAndPermissionTightening(t *testing.T) {
-	emptyRoot := t.TempDir()
-	if err := New(emptyRoot).EnsurePortable(); err != nil {
-		t.Fatalf("EnsurePortable on missing key failed: %v", err)
-	}
-	if _, err := os.Stat(storage.SecretKeyPath(emptyRoot)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("EnsurePortable must not create missing key, stat err=%v", err)
-	}
-
-	if runtime.GOOS != "windows" {
-		root := t.TempDir()
-		s := New(root)
-		sealed, err := s.Encrypt("perm-check")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(storage.SecretKeyPath(root), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if !storage.HasBroadPermissions(storage.SecretKeyPath(root)) {
-			t.Fatal("expected 0644 secret.key to report broad permissions")
-		}
-		if err := New(root).EnsurePortable(); err != nil {
-			t.Fatalf("EnsurePortable tighten failed: %v", err)
-		}
-		if storage.HasBroadPermissions(storage.SecretKeyPath(root)) {
-			t.Fatal("expected EnsurePortable to tighten secret.key to 0600")
-		}
-		if got, err := New(root).Decrypt(sealed); err != nil || got != "perm-check" {
-			t.Fatalf("Decrypt after EnsurePortable = (%q, %v)", got, err)
+		if _, err := New(root).Decrypt(Sealed{Nonce: "AAAAAAAAAAAAAAAA", Ciphertext: "AAAA"}); !errors.Is(err, ErrMasterKeyInvalid) {
+			t.Fatalf("Decrypt(%d-byte key) err = %v, want ErrMasterKeyInvalid", rawLen, err)
 		}
 	}
 }

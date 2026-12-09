@@ -7,9 +7,7 @@
 - `client.go`：IPC 请求关联、控制调用、超时处理与事件解码。
 - `events.go`：事件缓冲与保序分发；关键消息无法保留时断开控制通道。
 - `handshake.go`：版本协商、握手超时与取消收尾。
-- `legacy_journal.go`：以桌面权限有界读取旧版网络恢复数据，确认恢复后删除旧记录。
-- `ticket.go`：加密会话票据的防符号链接有界读取、原子保存与清理。
-- `ticket_migrate.go`：旧票据识别与格式转换。
+- `ticket.go`：加密会话票据（`state/session.json`）的防符号链接有界只读加载、受管原子保存与清理。
 - `launch.go`：特权辅助程序定位、受保护安装确保、启动参数拼装与就绪握手等待。
 - `launch_unix.go`：macOS 与 Linux 拉起受保护安装的 `setuid-root` 辅助进程并监听退出状态。
 - `launch_windows.go`：Windows 通过服务控制管理器（SCM）按需启动 `TunnelKitHelper` 服务，支持可取消退出监控。

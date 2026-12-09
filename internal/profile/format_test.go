@@ -3,8 +3,6 @@ package profile
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"io/fs"
 	"os"
@@ -17,45 +15,36 @@ import (
 	"tunnelkit/internal/storage"
 )
 
-func TestLegacyDocumentsRemainReadableAndBecomeVersionedOnSave(t *testing.T) {
-	root := t.TempDir()
-	store := NewStore(root)
-	p, err := store.Save(Input{Name: "migration", Host: "vpn.example.com", Username: "u", Password: "synthetic-password"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Model the two unversioned files produced by the released application.
-	for _, path := range []string{storage.ProfilesPath(root), storage.SecretsPath(root)} {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var envelope struct {
-			Data jsontext.Value `json:"data"`
-		}
-		_ = json.Unmarshal(raw, &envelope)
-		if len(envelope.Data) > 0 {
-			raw = envelope.Data
-		}
-		if err := storage.WriteFile(path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, pwd, err := store.GetWithPassword(p.ID); err != nil || pwd != "synthetic-password" {
-		t.Fatal("legacy credentials lost", err)
-	}
-	if _, err := store.Save(Input{ID: p.ID, Name: "updated", Host: p.Host, Username: p.Username, Password: "synthetic-replacement"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{storage.ProfilesPath(root), storage.SecretsPath(root)} {
-		raw, _ := os.ReadFile(path)
-		var h struct {
-			Version int `json:"schemaVersion"`
-		}
-		_ = json.Unmarshal(raw, &h)
-		if h.Version != 1 {
-			t.Fatal("missing file schema version", path)
-		}
+func TestStoreFailsClosedOnCorruptOrUnversionedProfileAndSecretFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path func(string) string
+		raw  []byte
+	}{
+		{name: "profiles_corrupt", path: storage.ProfilesPath, raw: []byte("{corrupt")},
+		{name: "profiles_unversioned", path: storage.ProfilesPath, raw: []byte(`[{"id":"0123456789abcdef0123456789abcdef","name":"old","host":"vpn.example.com","port":443,"username":"u"}]`)},
+		{name: "secrets_corrupt", path: storage.SecretsPath, raw: []byte("{corrupt")},
+		{name: "secrets_unversioned", path: storage.SecretsPath, raw: []byte(`{"id":{"nonce":"aa","ciphertext":"bb"}}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			target := tc.path(root)
+			if err := storage.WriteFile(target, tc.raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store := NewStore(root)
+			if _, err := store.List(); err == nil {
+				t.Fatalf("expected List() to fail closed for %s", tc.name)
+			}
+			// 绝不自动隔离改名或覆写核心配置与凭据文件。
+			after, err := os.ReadFile(target)
+			if err != nil || !bytes.Equal(after, tc.raw) {
+				t.Fatalf("core file mutated on fail-closed path: err=%v got=%q", err, string(after))
+			}
+			if matches, _ := filepath.Glob(target + ".corrupt-*"); len(matches) != 0 {
+				t.Fatalf("core file must never be quarantined, found %v", matches)
+			}
+		})
 	}
 }
 
@@ -215,20 +204,15 @@ func TestStoreGuardsAgainstMixedMasterKeysAndFormatsErrors(t *testing.T) {
 		t.Fatalf("guarded Save mutated secrets.json")
 	}
 
-	// 写入未迁移的旧版 Windows DPAPI 魔数头密钥，验证给出清晰迁移提示。
-	dpapiHeader := []byte{
-		0x01, 0x00, 0x00, 0x00,
-		0xD0, 0x8C, 0x9D, 0xDF, 0x01, 0x15, 0xD1, 0x11,
-		0x8C, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x97, 0xEB,
+	// 写入长度非法的主密钥，验证严格返回 ErrMasterKeyInvalid 且提示检查 secrets/ 目录。
+	invalidKey := bytes.Repeat([]byte{0x42}, 64)
+	if err := storage.WritePrivateFile(storage.SecretKeyPath(root), []byte(base64.StdEncoding.EncodeToString(invalidKey)+"\n")); err != nil {
+		t.Fatalf("write invalid length key: %v", err)
 	}
-	syntheticDPAPI := append(dpapiHeader, bytes.Repeat([]byte{0x42}, 64)...)
-	if err := storage.WritePrivateFile(storage.SecretKeyPath(root), []byte(base64.StdEncoding.EncodeToString(syntheticDPAPI)+"\n")); err != nil {
-		t.Fatalf("write synthetic DPAPI key: %v", err)
-	}
-	if _, _, err := store.GetWithPassword(first.ID); !errors.Is(err, credentials.ErrLegacyKeyMigrationRequired) {
-		t.Fatalf("GetWithPassword synthetic DPAPI err = %v, want ErrLegacyKeyMigrationRequired", err)
-	} else if !strings.Contains(err.Error(), "原 Windows 设备") {
-		t.Fatalf("expected Windows migration guidance, got %q", err.Error())
+	if _, _, err := store.GetWithPassword(first.ID); !errors.Is(err, credentials.ErrMasterKeyInvalid) {
+		t.Fatalf("GetWithPassword invalid key err = %v, want ErrMasterKeyInvalid", err)
+	} else if !strings.Contains(err.Error(), "secrets/") {
+		t.Fatalf("expected actionable error message mentioning secrets/, got %q", err.Error())
 	}
 
 	// 删除其余配置仅保留唯一条目且删除密钥后，允许重置唯一条目并重建密钥。
@@ -243,35 +227,5 @@ func TestStoreGuardsAgainstMixedMasterKeysAndFormatsErrors(t *testing.T) {
 	}
 	if _, pwd, err := store.GetWithPassword(first.ID); err != nil || pwd != "pwd-a-reset" {
 		t.Fatalf("GetWithPassword after sole secret reset = (%q, %v)", pwd, err)
-	}
-}
-
-func TestStorePrepareStorageNoOpAndTightensPermissions(t *testing.T) {
-	emptyRoot := t.TempDir()
-	NewStore(emptyRoot).PrepareStorage()
-	for _, path := range []string{storage.ProfilesPath(emptyRoot), storage.SecretsPath(emptyRoot), storage.SecretKeyPath(emptyRoot)} {
-		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("PrepareStorage must not create %s in empty dir, stat err=%v", path, err)
-		}
-	}
-
-	if runtime.GOOS != "windows" {
-		root := t.TempDir()
-		store := NewStore(root)
-		if _, err := store.Save(Input{Name: "perm", Host: "vpn.example.com", Username: "u", Password: "p"}); err != nil {
-			t.Fatal(err)
-		}
-		files := []string{storage.ProfilesPath(root), storage.SecretsPath(root), storage.SecretKeyPath(root)}
-		for _, p := range files {
-			if err := os.Chmod(p, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		store.PrepareStorage()
-		for _, p := range files {
-			if storage.HasBroadPermissions(p) {
-				t.Fatalf("expected PrepareStorage to tighten permissions on %s", p)
-			}
-		}
 	}
 }

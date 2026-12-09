@@ -91,8 +91,8 @@ func TestWindowsProtectedDACLAndBroadPermissionDetection(t *testing.T) {
 func TestWindowsRestrictPrivateDirInheritanceAndIdempotency(t *testing.T) {
 	base := t.TempDir()
 	privateDir := filepath.Join(base, "vault")
-	if err := EnsurePrivateDir(privateDir); err != nil {
-		t.Fatalf("EnsurePrivateDir failed: %v", err)
+	if err := ensurePrivateDir(privateDir); err != nil {
+		t.Fatalf("ensurePrivateDir failed: %v", err)
 	}
 
 	h, err := openRegularDirHandleNoFollow(privateDir, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL)
@@ -126,13 +126,53 @@ func TestWindowsRestrictPrivateDirInheritanceAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestWindowsEnsureManagedDirHardensRootAndSubdir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".tunnelkit")
+	configDir := ConfigDir(root)
+	if err := EnsureManagedDir(root, configDir); err != nil {
+		t.Fatalf("EnsureManagedDir failed: %v", err)
+	}
+
+	trusted, trustedErr := trustedPrivateSIDs()
+	if trustedErr != nil {
+		t.Fatalf("trustedPrivateSIDs: %v", trustedErr)
+	}
+	for _, dir := range []string{root, configDir} {
+		h, err := openRegularDirHandleNoFollow(dir, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL)
+		if err != nil {
+			t.Fatalf("openRegularDirHandleNoFollow(%s): %v", dir, err)
+		}
+		supportsACL := volumeSupportsPersistentACLs(h)
+		isProtected := supportsACL && isPrivateProtectedDir(h, trusted)
+		_ = windows.CloseHandle(h)
+		if !supportsACL {
+			t.Skip("temporary volume does not support persistent NTFS ACLs")
+		}
+		if !isProtected {
+			t.Fatalf("expected %s to have protected inheritable DACL", dir)
+		}
+
+		p, err := windows.UTF16PtrFromString(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attrs, err := windows.GetFileAttributes(p)
+		if err != nil {
+			t.Fatalf("GetFileAttributes(%s): %v", dir, err)
+		}
+		if attrs&windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED == 0 {
+			t.Fatalf("expected %s to carry FILE_ATTRIBUTE_NOT_CONTENT_INDEXED", dir)
+		}
+	}
+}
+
 func TestWindowsOpenAppendAndResetPrivatePermissions(t *testing.T) {
 	base := t.TempDir()
 	logPath := filepath.Join(base, "logs", "work.log")
 
-	f, err := OpenAppendPrivateFile(logPath)
+	f, err := OpenManagedAppendFile(base, logPath)
 	if err != nil {
-		t.Fatalf("OpenAppendPrivateFile failed: %v", err)
+		t.Fatalf("OpenManagedAppendFile failed: %v", err)
 	}
 	_, writeErr := f.WriteString("first\n")
 	closeErr := f.Close()
@@ -151,35 +191,35 @@ func TestWindowsOpenAppendAndResetPrivatePermissions(t *testing.T) {
 	}
 
 	if HasBroadPermissions(logPath) {
-		t.Fatal("new log file created by OpenAppendPrivateFile must inherit restricted ACL")
+		t.Fatal("new log file created by OpenManagedAppendFile must inherit restricted ACL")
 	}
 
 	grantUsersReadACE(t, logPath)
 	if !HasBroadPermissions(logPath) {
 		t.Fatal("expected broad permissions after granting BUILTIN\\Users read ACE")
 	}
-	f2, err := OpenAppendPrivateFile(logPath)
+	f2, err := OpenManagedAppendFile(base, logPath)
 	if err != nil {
-		t.Fatalf("OpenAppendPrivateFile(reopen broad) failed: %v", err)
+		t.Fatalf("OpenManagedAppendFile(reopen broad) failed: %v", err)
 	}
 	_ = f2.Close()
 	if HasBroadPermissions(logPath) {
-		t.Fatal("OpenAppendPrivateFile must tighten pre-existing broad Windows ACL")
+		t.Fatal("OpenManagedAppendFile must tighten pre-existing broad Windows ACL")
 	}
 
 	grantUsersReadACE(t, logPath)
-	if err := ResetFile(logPath); err != nil {
-		t.Fatalf("ResetFile(broad) failed: %v", err)
+	if err := ResetManagedFile(base, logPath); err != nil {
+		t.Fatalf("ResetManagedFile(broad) failed: %v", err)
 	}
 	if HasBroadPermissions(logPath) {
-		t.Fatal("ResetFile must tighten pre-existing broad Windows ACL")
+		t.Fatal("ResetManagedFile must tighten pre-existing broad Windows ACL")
 	}
 	data, err := os.ReadFile(logPath)
 	if err != nil {
-		t.Fatalf("ReadFile after ResetFile: %v", err)
+		t.Fatalf("ReadFile after ResetManagedFile: %v", err)
 	}
 	if len(data) != 0 {
-		t.Fatalf("expected empty file after ResetFile, got %q", string(data))
+		t.Fatalf("expected empty file after ResetManagedFile, got %q", string(data))
 	}
 }
 

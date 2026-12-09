@@ -16,6 +16,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"tunnelkit/internal/api"
+	"tunnelkit/internal/migration"
 	"tunnelkit/internal/profile"
 	"tunnelkit/internal/storage"
 	"tunnelkit/internal/update"
@@ -80,6 +81,38 @@ func Run(assets embed.FS) error {
 	rootDir, err := storage.DefaultRoot()
 	if err != nil {
 		return fmt.Errorf("初始化数据目录失败: %w", err)
+	}
+	if err := storage.PrepareRoot(rootDir); err != nil {
+		slog.Warn("收紧数据根目录权限失败", "error", err)
+	}
+	if report, migErr := migration.Run(rootDir); migErr != nil {
+		slog.Warn(
+			"本地数据无感迁移存在告警",
+			"moved", report.Moved,
+			"conflicts", report.Conflicts,
+			"key_migrated", report.KeyMigrated,
+			"upgraded_envelopes", report.UpgradedEnvelopes,
+			"error", migErr,
+		)
+	} else if len(report.Conflicts) > 0 {
+		slog.Warn(
+			"检测到旧版与新版数据文件并存，已保留新版文件并跳过冲突项",
+			"moved", report.Moved,
+			"conflicts", report.Conflicts,
+			"key_migrated", report.KeyMigrated,
+			"upgraded_envelopes", report.UpgradedEnvelopes,
+		)
+	} else if report.HasActivity() {
+		slog.Info(
+			"已完成本地数据无感迁移",
+			"moved", report.Moved,
+			"key_migrated", report.KeyMigrated,
+			"upgraded_envelopes", report.UpgradedEnvelopes,
+		)
+	}
+
+	if err := storage.HardenExistingLayout(rootDir); err != nil {
+		slog.Warn("收紧本地存储目录与文件权限失败", "error", err)
 	}
 
 	profileStore := profile.NewStore(rootDir)
@@ -211,10 +244,7 @@ func Run(assets embed.FS) error {
 
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go update.CleanupOldArtifacts()
-		go func() {
-			profileStore.PrepareStorage()
-			vpnService.Recover(context.Background())
-		}()
+		go vpnService.Recover(context.Background())
 		startAutoUpdateCheck(appCtx, profileStore, updater)
 	})
 	wailsApp.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {

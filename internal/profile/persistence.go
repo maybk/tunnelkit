@@ -18,9 +18,9 @@ const (
 	maxProfileDocumentSize = 4 << 20 // 4 MiB
 )
 
-// decodeProfiles 兼容已发布的无版本列表，迁移不触碰密码与密钥。
+// decodeProfiles 解码当前版本化配置列表文档。
 func decodeProfiles(data []byte, out *[]Profile) error {
-	payload, _, err := storage.DecodeDocument(data, profileSchemaVersion)
+	payload, err := storage.DecodeDocument(data, profileSchemaVersion)
 	if err != nil {
 		return err
 	}
@@ -79,5 +79,5 @@ func (s *Store) writeAll(profiles []Profile) error {
 	if err != nil {
 		return err
 	}
-	return storage.WritePrivateFile(s.path, append(data, '\n'))
+	return storage.WriteManagedFile(s.rootDir, s.path, append(data, '\n'))
 }

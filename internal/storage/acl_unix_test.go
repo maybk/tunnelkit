@@ -62,8 +62,8 @@ func TestUnixRestrictPrivateDirSyncAndNoIndex(t *testing.T) {
 	if err := os.Chmod(privateDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsurePrivateDir(privateDir); err != nil {
-		t.Fatalf("EnsurePrivateDir failed: %v", err)
+	if err := ensurePrivateDir(privateDir); err != nil {
+		t.Fatalf("ensurePrivateDir failed: %v", err)
 	}
 	info, err := os.Stat(privateDir)
 	if err != nil {
@@ -143,14 +143,14 @@ func TestUnixOpenAppendAndResetRejectFIFO(t *testing.T) {
 	}
 
 	// 无读端时必须以 O_NONBLOCK 立即拒绝，绝不阻塞调用方。
-	if f, err := OpenAppendPrivateFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
+	if f, err := OpenManagedAppendFile(dir, fifoPath); !errors.Is(err, os.ErrInvalid) {
 		if f != nil {
 			_ = f.Close()
 		}
-		t.Fatalf("OpenAppendPrivateFile(fifo, no reader) err = %v, want os.ErrInvalid", err)
+		t.Fatalf("OpenManagedAppendFile(fifo, no reader) err = %v, want os.ErrInvalid", err)
 	}
-	if err := ResetFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
-		t.Fatalf("ResetFile(fifo, no reader) err = %v, want os.ErrInvalid", err)
+	if err := ResetManagedFile(dir, fifoPath); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("ResetManagedFile(fifo, no reader) err = %v, want os.ErrInvalid", err)
 	}
 
 	// 有读端时打开后须经 Stat 判定非常规文件并立即拒绝。
@@ -160,13 +160,13 @@ func TestUnixOpenAppendAndResetRejectFIFO(t *testing.T) {
 	}
 	defer reader.Close()
 
-	if f, err := OpenAppendPrivateFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
+	if f, err := OpenManagedAppendFile(dir, fifoPath); !errors.Is(err, os.ErrInvalid) {
 		if f != nil {
 			_ = f.Close()
 		}
-		t.Fatalf("OpenAppendPrivateFile(fifo, with reader) err = %v, want os.ErrInvalid", err)
+		t.Fatalf("OpenManagedAppendFile(fifo, with reader) err = %v, want os.ErrInvalid", err)
 	}
-	if err := ResetFile(fifoPath); !errors.Is(err, os.ErrInvalid) {
-		t.Fatalf("ResetFile(fifo, with reader) err = %v, want os.ErrInvalid", err)
+	if err := ResetManagedFile(dir, fifoPath); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("ResetManagedFile(fifo, with reader) err = %v, want os.ErrInvalid", err)
 	}
 }

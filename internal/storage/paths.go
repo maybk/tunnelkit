@@ -1,4 +1,4 @@
-// Package storage 负责应用本地数据目录布局、日志文件读取与原子文件写入。
+// Package storage 负责应用本地数据目录四域布局、权限加固、私有文件原子写入与脱敏日志读写。
 package storage
 
 import (
@@ -18,44 +18,44 @@ func DefaultRoot() (string, error) {
 	return filepath.Join(home, defaultDirName), nil
 }
 
-// ProfilesPath 返回服务配置列表文件路径。
+// ConfigDir 返回配置目录路径（~/.tunnelkit/config）。
+func ConfigDir(rootDir string) string {
+	return filepath.Join(rootDir, "config")
+}
+
+// ProfilesPath 返回服务配置列表文件路径（~/.tunnelkit/config/profiles.json）。
 func ProfilesPath(rootDir string) string {
-	return filepath.Join(rootDir, "profiles.json")
+	return filepath.Join(ConfigDir(rootDir), "profiles.json")
 }
 
-// SettingsPath 返回应用通用设置文件路径。
+// SettingsPath 返回应用通用设置文件路径（~/.tunnelkit/config/settings.json）。
 func SettingsPath(rootDir string) string {
-	return filepath.Join(rootDir, "settings.json")
+	return filepath.Join(ConfigDir(rootDir), "settings.json")
 }
 
-// SecretsPath 返回加密密码存储文件路径。
+// SecretsDir 返回凭据目录路径（~/.tunnelkit/secrets）。
+func SecretsDir(rootDir string) string {
+	return filepath.Join(rootDir, "secrets")
+}
+
+// SecretsPath 返回加密密码存储文件路径（~/.tunnelkit/secrets/secrets.json）。
 func SecretsPath(rootDir string) string {
-	return filepath.Join(rootDir, "secrets.json")
+	return filepath.Join(SecretsDir(rootDir), "secrets.json")
 }
 
-// SecretKeyPath 返回本机随机密钥文件路径。
+// SecretKeyPath 返回本机随机主密钥文件路径（~/.tunnelkit/secrets/secret.key）。
 func SecretKeyPath(rootDir string) string {
-	return filepath.Join(rootDir, "secret.key")
+	return filepath.Join(SecretsDir(rootDir), "secret.key")
 }
 
-// LogsDir 返回连接日志目录路径。
-func LogsDir(rootDir string) string {
-	return filepath.Join(rootDir, "logs")
+// StateDir 返回运行态目录路径（~/.tunnelkit/state）。
+func StateDir(rootDir string) string {
+	return filepath.Join(rootDir, "state")
 }
 
-// LogPath 返回指定配置的连接日志文件路径。
-func LogPath(rootDir, profileID string) string {
-	return filepath.Join(LogsDir(rootDir), profileID+".log")
-}
-
-// RunDir 返回运行时状态目录路径。
-func RunDir(rootDir string) string {
-	return filepath.Join(rootDir, "run")
-}
-
-// SessionPath 返回当前连接会话凭据文件路径。
+// SessionPath 返回当前连接会话凭据文件路径（~/.tunnelkit/state/session.json）。
 func SessionPath(rootDir string) string {
-	return filepath.Join(RunDir(rootDir), "session.json")
+	return filepath.Join(StateDir(rootDir), "session.json")
 }
 
 // TicketPath 是 SessionPath 的别名，用于保存 helper IPC 会话凭据。
@@ -63,7 +63,12 @@ func TicketPath(rootDir string) string {
 	return SessionPath(rootDir)
 }
 
-// LegacyJournalPath 只用于升级迁移旧版用户目录中的恢复记录。
-func LegacyJournalPath(rootDir string) string {
-	return filepath.Join(RunDir(rootDir), "netcfg-journal.json")
+// LogsDir 返回日志目录路径（~/.tunnelkit/logs）。
+func LogsDir(rootDir string) string {
+	return filepath.Join(rootDir, "logs")
+}
+
+// LogPath 返回指定配置的连接日志文件路径（~/.tunnelkit/logs/<profile-id>.log）。
+func LogPath(rootDir, profileID string) string {
+	return filepath.Join(LogsDir(rootDir), profileID+".log")
 }

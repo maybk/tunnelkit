@@ -148,11 +148,8 @@ func errNetworkRecoveryTimeout() *Error {
 	}
 }
 
-func errNetworkRecoveryFailed(legacy bool, err error) *Error {
-	msg := "恢复系统网络失败"
-	if legacy {
-		msg = "恢复旧版网络配置失败"
-	}
+func errNetworkRecoveryFailed(err error) *Error {
+	const msg = "恢复系统网络失败"
 	if errors.Is(err, helperclient.ErrElevationCancelled) {
 		return &Error{
 			Message: msg,

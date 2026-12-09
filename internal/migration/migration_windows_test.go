@@ -1,12 +1,13 @@
 //go:build windows
 
-package credentials
+package migration
 
 import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unsafe"
@@ -34,37 +35,36 @@ func protectWithWindowsDPAPIForTest(t *testing.T, raw []byte) []byte {
 	return out
 }
 
-func TestWindowsLegacyDPAPIKeySeamlessMigration(t *testing.T) {
-	rawKey := make([]byte, masterKeySize)
+func TestWindowsLegacyDPAPIAndLayoutCombinedMigration(t *testing.T) {
+	rawKey := make([]byte, portableMasterKeySize)
 	if _, err := rand.Read(rawKey); err != nil {
 		t.Fatalf("rand.Read: %v", err)
 	}
 
-	// 使用同一 32 字节原始密钥生成历史密文，模拟旧版 Windows 客户端保存的密码。
-	seedRoot := t.TempDir()
-	if err := storage.WritePrivateFile(storage.SecretKeyPath(seedRoot), encodeKeyPayload(rawKey)); err != nil {
-		t.Fatalf("write seed portable key: %v", err)
-	}
-	legacyCiphertext, err := New(seedRoot).Encrypt("win-dpapi-saved-password")
-	if err != nil {
-		t.Fatalf("seed Encrypt: %v", err)
-	}
-
-	// 在新目录写入真实 Win32 DPAPI 封装的旧版 secret.key。
 	root := t.TempDir()
-	keyPath := storage.SecretKeyPath(root)
 	dpapiBlob := protectWithWindowsDPAPIForTest(t, rawKey)
 	if !hasDPAPIMagic(dpapiBlob) {
 		t.Fatal("expected Win32 CryptProtectData output to start with standard DPAPI header")
 	}
-	if err := storage.WriteFile(keyPath, []byte(base64.StdEncoding.EncodeToString(dpapiBlob)+"\n"), 0o600); err != nil {
+
+	// 模拟 Windows v1.1.3 跨代直跳升级：根目录存在 DPAPI secret.key 与无封套 profiles.json。
+	legacyKeyPath := filepath.Join(root, "secret.key")
+	if err := storage.WriteFile(legacyKeyPath, []byte(base64.StdEncoding.EncodeToString(dpapiBlob)+"\n"), 0o600); err != nil {
 		t.Fatalf("write legacy DPAPI key: %v", err)
 	}
-
-	// EnsurePortable 应无感完成解封、转换为跨平台 32 字节 Base64 并收紧 Protected DACL。
-	if err := New(root).EnsurePortable(); err != nil {
-		t.Fatalf("EnsurePortable failed on real DPAPI key: %v", err)
+	if err := storage.WriteFile(filepath.Join(root, "profiles.json"), []byte(`[]`), 0o600); err != nil {
+		t.Fatalf("write legacy profiles.json: %v", err)
 	}
+
+	report, err := Run(root)
+	if err != nil {
+		t.Fatalf("Run failed on Windows DPAPI + layout migration: %v", err)
+	}
+	if !report.KeyMigrated {
+		t.Fatalf("expected KeyMigrated=true, got report=%+v", report)
+	}
+
+	keyPath := storage.SecretKeyPath(root)
 	migratedRaw, err := os.ReadFile(keyPath)
 	if err != nil {
 		t.Fatalf("ReadFile migrated key: %v", err)
@@ -75,11 +75,5 @@ func TestWindowsLegacyDPAPIKeySeamlessMigration(t *testing.T) {
 	}
 	if storage.HasBroadPermissions(keyPath) {
 		t.Fatal("expected migrated secret.key to have tightened Windows Protected DACL")
-	}
-
-	// 历史密文无需重新加密即可直接解封。
-	got, err := New(root).Decrypt(legacyCiphertext)
-	if err != nil || got != "win-dpapi-saved-password" {
-		t.Fatalf("Decrypt after DPAPI migration = (%q, %v)", got, err)
 	}
 }

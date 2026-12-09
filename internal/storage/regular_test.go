@@ -102,14 +102,14 @@ func TestReadRegularFileBounded(t *testing.T) {
 	})
 }
 
-func TestOpenAppendPrivateFileAndResetFile(t *testing.T) {
-	t.Run("creates private dir, appends, and keeps writing at offset zero after ResetFile", func(t *testing.T) {
+func TestOpenManagedAppendAndResetFile(t *testing.T) {
+	t.Run("creates private dir, appends, and keeps writing at offset zero after ResetManagedFile", func(t *testing.T) {
 		root := t.TempDir()
 		logPath := LogPath(root, "prof-1")
 
-		f, err := OpenAppendPrivateFile(logPath)
+		f, err := OpenManagedAppendFile(root, logPath)
 		if err != nil {
-			t.Fatalf("OpenAppendPrivateFile: %v", err)
+			t.Fatalf("OpenManagedAppendFile: %v", err)
 		}
 		defer f.Close()
 
@@ -129,8 +129,8 @@ func TestOpenAppendPrivateFileAndResetFile(t *testing.T) {
 			}
 		}
 
-		if err := ResetFile(logPath); err != nil {
-			t.Fatalf("ResetFile while append handle open: %v", err)
+		if err := ResetManagedFile(root, logPath); err != nil {
+			t.Fatalf("ResetManagedFile while append handle open: %v", err)
 		}
 		if _, err := f.WriteString("line-2\n"); err != nil {
 			t.Fatalf("WriteString line-2 after reset: %v", err)
@@ -160,26 +160,30 @@ func TestOpenAppendPrivateFileAndResetFile(t *testing.T) {
 		if err := os.Chmod(logPath, 0o644); err != nil {
 			t.Fatalf("Chmod: %v", err)
 		}
-		f, err := OpenAppendPrivateFile(logPath)
+		f, err := OpenManagedAppendFile(dir, logPath)
 		if err != nil {
-			t.Fatalf("OpenAppendPrivateFile: %v", err)
+			t.Fatalf("OpenManagedAppendFile: %v", err)
 		}
 		_ = f.Close()
 		if HasBroadPermissions(logPath) {
-			t.Fatal("expected OpenAppendPrivateFile to tighten broad permissions")
+			t.Fatal("expected OpenManagedAppendFile to tighten broad permissions")
 		}
 	})
 
 	t.Run("rejects directory, symlink, dangling symlink, and symlinked parent without mutating target", func(t *testing.T) {
 		dir := t.TempDir()
-		if f, err := OpenAppendPrivateFile(dir); !errors.Is(err, os.ErrInvalid) {
+		subDir := filepath.Join(dir, "sub")
+		if err := os.Mkdir(subDir, 0o700); err != nil {
+			t.Fatalf("Mkdir subDir: %v", err)
+		}
+		if f, err := OpenManagedAppendFile(dir, subDir); !errors.Is(err, os.ErrInvalid) {
 			if f != nil {
 				_ = f.Close()
 			}
-			t.Fatalf("OpenAppendPrivateFile(dir) err = %v, want os.ErrInvalid", err)
+			t.Fatalf("OpenManagedAppendFile(dir) err = %v, want os.ErrInvalid", err)
 		}
-		if err := ResetFile(dir); !errors.Is(err, os.ErrInvalid) {
-			t.Fatalf("ResetFile(dir) err = %v, want os.ErrInvalid", err)
+		if err := ResetManagedFile(dir, subDir); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("ResetManagedFile(dir) err = %v, want os.ErrInvalid", err)
 		}
 
 		target := filepath.Join(dir, "target.txt")
@@ -194,14 +198,14 @@ func TestOpenAppendPrivateFileAndResetFile(t *testing.T) {
 			}
 			t.Fatalf("Symlink: %v", err)
 		}
-		if f, err := OpenAppendPrivateFile(linkPath); !errors.Is(err, os.ErrInvalid) {
+		if f, err := OpenManagedAppendFile(dir, linkPath); !errors.Is(err, os.ErrInvalid) {
 			if f != nil {
 				_ = f.Close()
 			}
-			t.Fatalf("OpenAppendPrivateFile(symlink) err = %v, want os.ErrInvalid", err)
+			t.Fatalf("OpenManagedAppendFile(symlink) err = %v, want os.ErrInvalid", err)
 		}
-		if err := ResetFile(linkPath); !errors.Is(err, os.ErrInvalid) {
-			t.Fatalf("ResetFile(symlink) err = %v, want os.ErrInvalid", err)
+		if err := ResetManagedFile(dir, linkPath); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("ResetManagedFile(symlink) err = %v, want os.ErrInvalid", err)
 		}
 		if got, err := os.ReadFile(target); err != nil || string(got) != intact {
 			t.Fatalf("symlink target mutated: (%q, %v), want %q", string(got), err, intact)
@@ -212,14 +216,14 @@ func TestOpenAppendPrivateFileAndResetFile(t *testing.T) {
 		if err := os.Symlink(absentTarget, danglingLink); err != nil {
 			t.Fatalf("dangling Symlink: %v", err)
 		}
-		if f, err := OpenAppendPrivateFile(danglingLink); !errors.Is(err, os.ErrInvalid) {
+		if f, err := OpenManagedAppendFile(dir, danglingLink); !errors.Is(err, os.ErrInvalid) {
 			if f != nil {
 				_ = f.Close()
 			}
-			t.Fatalf("OpenAppendPrivateFile(dangling) err = %v, want os.ErrInvalid", err)
+			t.Fatalf("OpenManagedAppendFile(dangling) err = %v, want os.ErrInvalid", err)
 		}
-		if err := ResetFile(danglingLink); !errors.Is(err, os.ErrInvalid) {
-			t.Fatalf("ResetFile(dangling) err = %v, want os.ErrInvalid", err)
+		if err := ResetManagedFile(dir, danglingLink); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("ResetManagedFile(dangling) err = %v, want os.ErrInvalid", err)
 		}
 		if _, err := os.Lstat(absentTarget); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("dangling symlink target must not be created, stat err = %v", err)
@@ -233,11 +237,17 @@ func TestOpenAppendPrivateFileAndResetFile(t *testing.T) {
 		if err := os.Symlink(realParent, linkParent); err != nil {
 			t.Fatalf("Symlink parent: %v", err)
 		}
-		if f, err := OpenAppendPrivateFile(filepath.Join(linkParent, "a.log")); !errors.Is(err, os.ErrInvalid) {
+		if f, err := OpenManagedAppendFile(dir, filepath.Join(linkParent, "a.log")); !errors.Is(err, os.ErrInvalid) {
 			if f != nil {
 				_ = f.Close()
 			}
-			t.Fatalf("OpenAppendPrivateFile(symlink parent) err = %v, want os.ErrInvalid", err)
+			t.Fatalf("OpenManagedAppendFile(symlink parent) err = %v, want os.ErrInvalid", err)
+		}
+		if f, err := OpenManagedAppendFile(dir, filepath.Join(t.TempDir(), "escape.log")); !errors.Is(err, os.ErrInvalid) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("OpenManagedAppendFile(escape) err = %v, want os.ErrInvalid", err)
 		}
 	})
 }

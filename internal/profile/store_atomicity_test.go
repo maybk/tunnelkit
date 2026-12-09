@@ -97,47 +97,6 @@ func TestStoreSaveRollsBackSecretWhenProfileWriteFails(t *testing.T) {
 	}
 }
 
-func TestPrepareStorageEmptyDirNoIndexWriteAndInitializedDirTightens(t *testing.T) {
-	emptyRoot := t.TempDir()
-	NewStore(emptyRoot).PrepareStorage()
-	entries, err := os.ReadDir(emptyRoot)
-	if err != nil {
-		t.Fatalf("ReadDir emptyRoot: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("PrepareStorage must not create any files in empty dir, got %d entries", len(entries))
-	}
-
-	root := t.TempDir()
-	store := NewStore(root)
-	if _, err := store.Save(Input{
-		Name:     "dir-tighten",
-		Host:     "vpn.example.com",
-		Username: "alice",
-		Password: "secret",
-	}); err != nil {
-		t.Fatalf("Save failed: %v", err)
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(root, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		store.PrepareStorage()
-		info, err := os.Stat(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o700 {
-			t.Fatalf("PrepareStorage did not tighten root dir perm: got %04o, want 0700", info.Mode().Perm())
-		}
-		for _, marker := range []string{".metadata_never_index", ".trackerignore"} {
-			if _, err := os.Lstat(filepath.Join(root, marker)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("unexpected Unix no-index marker %s: stat err = %v", marker, err)
-			}
-		}
-	}
-}
-
 func TestPatchSettingsInitializesFreshDataDir(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "fresh")
 	store := NewStore(root)

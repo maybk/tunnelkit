@@ -29,9 +29,20 @@ func (s *Service) Log(profileID string) (LogView, error) {
 	return view, nil
 }
 
-// ClearLog 清空指定配置的连接日志。
+// ClearLog 清空指定配置的连接日志；日志文件不存在时直接返回，绝不预建空日志目录或空文件。
 func (s *Service) ClearLog(profileID string) error {
-	return s.resetLog(profileID)
+	if !profile.IsValidID(profileID) {
+		return ErrInvalidProfile
+	}
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	logPath := storage.LogPath(s.rootDir, profileID)
+	if _, err := os.Lstat(logPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return storage.ResetManagedFile(s.rootDir, logPath)
 }
 
 // RemoveLog 删除指定配置的连接日志文件（删除配置时调用）。
@@ -54,7 +65,7 @@ func (s *Service) resetLog(profileID string) error {
 	}
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
-	return storage.ResetFile(storage.LogPath(s.rootDir, profileID))
+	return storage.ResetManagedFile(s.rootDir, storage.LogPath(s.rootDir, profileID))
 }
 
 // streamLog 封装事件流期间的单会话日志句柄，将并发锁、脱敏与失败回收收口在 log.go 内。
@@ -69,7 +80,7 @@ func (s *Service) openStreamLog(profileID string) *streamLog {
 		return nil
 	}
 	s.logMu.Lock()
-	f, err := storage.OpenAppendPrivateFile(storage.LogPath(s.rootDir, profileID))
+	f, err := storage.OpenManagedAppendFile(s.rootDir, storage.LogPath(s.rootDir, profileID))
 	s.logMu.Unlock()
 	if err != nil {
 		slog.Warn("打开连接日志失败", "error", err)
@@ -124,7 +135,7 @@ func (s *Service) appendLogf(profileID, level, format string, args ...any) {
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
 
-	f, err := storage.OpenAppendPrivateFile(storage.LogPath(s.rootDir, profileID))
+	f, err := storage.OpenManagedAppendFile(s.rootDir, storage.LogPath(s.rootDir, profileID))
 	if err != nil {
 		slog.Warn("打开连接日志失败", "error", err)
 		return

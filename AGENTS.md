@@ -17,10 +17,11 @@ TunnelKit 是基于 Wails v3、Go 与 Vue 3 + TypeScript 的跨平台（macOS / 
 - `cmd/tunnelkit-helper` 与 `internal/helper`：单次 VPN 会话生命周期运行的特权辅助程序，监听本机 IPC 通道，校验调用方身份与一次性令牌后驱动 `fortivpn/engine`。
 - `internal/ipc` 与 `internal/helperclient`：本地 IPC 传输（Unix Domain Socket / Windows Named Pipe）、加密会话票据与辅助进程按需启动器。
 - `internal/privilege`：三端特权组件的受保护安装、完整性与权限校验、系统授权、服务注册与运行路径。
-- `internal/credentials`：跨平台 256 位主密钥、Windows 旧版 DPAPI 无感迁移与 AES-256-GCM 凭据加解密，供连接密码与会话票据复用。
+- `internal/credentials`：跨平台 256 位主密钥与 AES-256-GCM 凭据加解密，供连接密码与会话票据复用。
+- `internal/migration`：启动期一次性本地存储无感迁移适配层，仅由 `internal/app` 单点调用。
 - `internal/vpn`：桌面端连接状态机、交互挑战转发、会话接管、更新维护门禁与网络恢复。
-- `internal/profile`：连接配置增删改查、字段校验与密码加密存储。
-- `internal/storage`：统一管理 `~/.tunnelkit` 目录路径、三端私有文件权限收紧与原子文件写入。
+- `internal/profile`：连接配置增删改查、字段校验、应用设置持久化与密码加密存储。
+- `internal/storage`：统一管理 `~/.tunnelkit` 四域路径、受管目录加固、私有文件原子写入及脱敏日志读写。
 - `internal/redact`：日志写入与读取共用的凭据脱敏，仅依赖标准库。
 - `internal/update`：多源版本检查、发布地址白名单校验、语义化版本比较与三端原子自更新。
 - `internal/api`：Wails 服务薄适配层，仅做参数转发与跨包编排；领域逻辑与 I/O 实现下沉至对应 `internal/*` 子包。
@@ -45,7 +46,7 @@ wails3 task release:prepare  # 同步 build/config.yml 与 CHANGELOG.md 准备�
 
 1. 未经明确要求，不执行 `git commit`、`git push`、切换分支或改写 Git 历史；保留现有改动，不顺带重构无关代码。
 2. 密码、Cookie、Token、OTP 验证码与密钥禁止硬编码或写入日志、源码及错误提示；密码与认证令牌仅通过本地 IPC 通道传输，严禁落地为明文临时文件或命令行参数。
-3. `profiles.json` 仅保存非敏感字段；连接密码与运行期会话重连令牌经 `internal/credentials` 加密后分别存入 `secrets.json` 与 `run/session.json`，主密钥保存在 `~/.tunnelkit/secret.key`。
+3. `config/profiles.json` 仅保存非敏感字段；连接密码与运行期会话重连令牌经 `internal/credentials` 加密后分别存入 `secrets/secrets.json` 与 `state/session.json`，主密钥保存在 `~/.tunnelkit/secrets/secret.key`。
 4. 辅助程序日志必须经过 `internal/helper` 脱敏器，再通过已鉴权 IPC 交给非特权桌面进程落盘。
 5. 网络路由与 DNS 修改必须先持久化写入系统保护目录中的 `run/<uid-or-sid>/netcfg-journal.json`（WAL）再执行系统变更，确保进程异常退出后能按 LIFO 逆序幂等恢复宿主网络。
 6. `fortivpn` 包必须保持零外部业务耦合，禁止在 `fortivpn/**` 中导入 `tunnelkit/internal/**` 或 Wails；桌面 GUI 进程禁止导入 `tunnelkit/fortivpn/engine`。

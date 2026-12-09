@@ -101,6 +101,7 @@ jobs:
               ./internal/ipc/... \
               ./internal/update/... \
               ./internal/credentials/... \
+              ./internal/migration/... \
               ./internal/storage/... \
               ./internal/redact/... \
               ./internal/profile/... \

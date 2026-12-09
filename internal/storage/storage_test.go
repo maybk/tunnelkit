@@ -22,6 +22,29 @@ func TestDefaultRootUsesHomeDotTunnelkit(t *testing.T) {
 	if root != want {
 		t.Fatalf("DefaultRoot() = %q, want %q", root, want)
 	}
+
+	cases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"ConfigDir", ConfigDir(root), filepath.Join(root, "config")},
+		{"ProfilesPath", ProfilesPath(root), filepath.Join(root, "config", "profiles.json")},
+		{"SettingsPath", SettingsPath(root), filepath.Join(root, "config", "settings.json")},
+		{"SecretsDir", SecretsDir(root), filepath.Join(root, "secrets")},
+		{"SecretsPath", SecretsPath(root), filepath.Join(root, "secrets", "secrets.json")},
+		{"SecretKeyPath", SecretKeyPath(root), filepath.Join(root, "secrets", "secret.key")},
+		{"StateDir", StateDir(root), filepath.Join(root, "state")},
+		{"SessionPath", SessionPath(root), filepath.Join(root, "state", "session.json")},
+		{"TicketPath", TicketPath(root), filepath.Join(root, "state", "session.json")},
+		{"LogsDir", LogsDir(root), filepath.Join(root, "logs")},
+		{"LogPath", LogPath(root, "prof-1"), filepath.Join(root, "logs", "prof-1.log")},
+	}
+	for _, tc := range cases {
+		if tc.got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.name, tc.got, tc.want)
+		}
+	}
 }
 
 func TestWriteFileAtomicAndPerm(t *testing.T) {
@@ -103,8 +126,8 @@ func TestTailAndResetFile(t *testing.T) {
 	dir := t.TempDir()
 	logPath := LogPath(dir, "abc")
 
-	if err := ResetFile(logPath); err != nil {
-		t.Fatalf("ResetFile: %v", err)
+	if err := ResetManagedFile(dir, logPath); err != nil {
+		t.Fatalf("ResetManagedFile: %v", err)
 	}
 	if err := os.WriteFile(logPath, []byte("password = mysecret\nCookie: SVPNCOOKIE=tok123\nINFO: Tunnel is up and running.\n"), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)

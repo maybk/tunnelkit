@@ -1,8 +1,10 @@
 package profile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -70,9 +72,9 @@ func TestStoreSettingsNormalizesInvalidThemeAndPreservesMissingFields(t *testing
 		t.Fatalf("Theme = %q, want system", saved.Theme)
 	}
 
-	// 缺少 autoCheckUpdate 字段的旧/手写 JSON 应保留默认 true，而非被零值覆盖为 false。
+	// 缺少 autoCheckUpdate 字段的精简版本化 JSON 应保留默认 true，而非被零值覆盖为 false。
 	rawPath := storage.SettingsPath(rootDir)
-	if err := os.WriteFile(rawPath, []byte(`{"theme":"light"}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(rawPath, []byte(`{"schemaVersion":1,"data":{"theme":"light"}}`+"\n"), 0o600); err != nil {
 		t.Fatalf("write raw settings: %v", err)
 	}
 	got, err := store.GetSettings()
@@ -105,16 +107,66 @@ func TestStoreSettingsNormalizesInvalidThemeAndPreservesMissingFields(t *testing
 		}
 	}
 
-	// 损坏 JSON 应返回明确错误。
+	// 损坏 JSON 应自动隔离为 .corrupt-* 并回退默认设置，且后续 PatchSettings 可正常落盘。
 	if err := os.WriteFile(rawPath, []byte("{bad json"), 0o600); err != nil {
 		t.Fatalf("write corrupted settings: %v", err)
 	}
-	if _, err := store.GetSettings(); err == nil {
-		t.Fatal("expected error for corrupted settings JSON")
+	gotCorrupt, err := store.GetSettings()
+	if err != nil {
+		t.Fatalf("expected corrupted settings JSON to self-heal, got err: %v", err)
+	}
+	if gotCorrupt.Theme != "system" || !gotCorrupt.AutoCheckUpdate || gotCorrupt.SkippedUpdateVersion != "" {
+		t.Fatalf("GetSettings after corrupt self-heal = %+v, want defaults", gotCorrupt)
+	}
+	corruptMatches, err := filepath.Glob(rawPath + ".corrupt-*")
+	if err != nil || len(corruptMatches) != 1 {
+		t.Fatalf("expected 1 quarantined corrupt backup, got %v (err=%v)", corruptMatches, err)
+	}
+	if savedAfter, err := store.PatchSettings(SettingsPatch{Theme: new("dark")}); err != nil || savedAfter.Theme != "dark" {
+		t.Fatalf("PatchSettings after corrupt self-heal = (%+v, %v)", savedAfter, err)
+	}
+
+	// 未来 schemaVersion 必须严格 Fail-Closed，绝不自动隔离改名或覆写。
+	futureRaw := `{"schemaVersion":99,"data":{"theme":"dark"}}` + "\n"
+	if err := os.WriteFile(rawPath, []byte(futureRaw), 0o600); err != nil {
+		t.Fatalf("write future settings: %v", err)
+	}
+	if _, err := store.GetSettings(); !errors.Is(err, storage.ErrUnsupportedVersion) {
+		t.Fatalf("GetSettings(future schemaVersion) err = %v, want ErrUnsupportedVersion", err)
+	}
+	if _, err := store.PatchSettings(SettingsPatch{Theme: new("light")}); !errors.Is(err, storage.ErrUnsupportedVersion) {
+		t.Fatalf("PatchSettings(future schemaVersion) err = %v, want ErrUnsupportedVersion", err)
+	}
+	if afterFuture, err := os.ReadFile(rawPath); err != nil || string(afterFuture) != futureRaw {
+		t.Fatalf("future settings file mutated: (%q, %v)", string(afterFuture), err)
+	}
+
+	// 超限设置文件应隔离自愈；符号链接目标必须严格 Fail-Closed 且不改名。
+	oversized := strings.Repeat("a", maxSettingsDocumentSize+64)
+	if err := os.WriteFile(rawPath, []byte(oversized), 0o600); err != nil {
+		t.Fatalf("write oversized settings: %v", err)
+	}
+	if gotOversized, err := store.GetSettings(); err != nil || gotOversized.Theme != "system" {
+		t.Fatalf("GetSettings(oversized) = (%+v, %v), want self-heal defaults", gotOversized, err)
+	}
+	if runtime.GOOS != "windows" {
+		outside := filepath.Join(rootDir, "outside-settings.json")
+		if err := os.WriteFile(outside, []byte("{bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, rawPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.GetSettings(); err == nil {
+			t.Fatal("expected symlinked settings.json to fail closed")
+		}
+		if info, err := os.Lstat(rawPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlinked settings.json must not be quarantined or removed: info=%v err=%v", info, err)
+		}
 	}
 }
 
-func TestStoreSettingsConcurrentPatchAndPrepareStorage(t *testing.T) {
+func TestStoreSettingsConcurrentPatch(t *testing.T) {
 	rootDir := t.TempDir()
 	store := NewStore(rootDir)
 
@@ -132,10 +184,9 @@ func TestStoreSettingsConcurrentPatchAndPrepareStorage(t *testing.T) {
 	}
 	wg.Wait()
 
-	if _, err := os.Stat(filepath.Join(rootDir, "settings.json")); err != nil {
+	if _, err := os.Stat(storage.SettingsPath(rootDir)); err != nil {
 		t.Fatalf("expected settings.json to exist: %v", err)
 	}
-	store.PrepareStorage()
 	if _, err := store.GetSettings(); err != nil {
 		t.Fatalf("GetSettings after concurrent updates failed: %v", err)
 	}

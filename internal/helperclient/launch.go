@@ -199,20 +199,13 @@ func Attach(ctx context.Context, t Ticket) (*Client, *fortivpn.Event, error) {
 
 	conn, err := ipc.Dial(dialCtx, t.Endpoint)
 	if err != nil {
-		if t.Protocol == 1 && ipc.EndpointUnavailable(err) {
-			waitCtx, waitCancel := context.WithTimeout(ctx, 12*time.Second)
-			defer waitCancel()
-			if waitErr := (&Client{pid: t.PID}).WaitForExit(waitCtx); waitErr != nil {
-				return nil, nil, waitErr
-			}
-		}
 		return nil, nil, err
 	}
 	protocol := t.Protocol
 	if protocol == 0 {
 		protocol = ipc.ProtocolVersion
 	}
-	if protocol < 1 || protocol > ipc.ProtocolVersion {
+	if protocol < minTicketProtocol || protocol > ipc.ProtocolVersion {
 		_ = conn.Close()
 		return nil, nil, ErrProtocolMismatch
 	}

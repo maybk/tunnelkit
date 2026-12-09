@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"strings"
+	"time"
 
 	"tunnelkit/internal/storage"
 )
@@ -76,7 +78,6 @@ func (s *Store) PatchSettings(patch SettingsPatch) (AppSettings, error) {
 	if err := s.writeSettingsLocked(saved); err != nil {
 		return AppSettings{}, err
 	}
-	_ = storage.MarkDataDirNoIndex(s.rootDir)
 	s.settingsRevision++
 	saved.Revision = s.settingsRevision
 	return saved, nil
@@ -88,6 +89,9 @@ func (s *Store) readSettingsLocked() (AppSettings, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return def, nil
 	}
+	if errors.Is(err, storage.ErrFileTooLarge) {
+		return s.quarantineCorruptSettingsLocked(err)
+	}
 	if err != nil {
 		return def, fmt.Errorf("读取应用设置文件失败: %w", err)
 	}
@@ -95,15 +99,28 @@ func (s *Store) readSettingsLocked() (AppSettings, error) {
 	if len(trimmed) == 0 {
 		return def, nil
 	}
-	payload, _, err := storage.DecodeDocument(trimmed, settingsSchemaVersion)
+	payload, err := storage.DecodeDocument(trimmed, settingsSchemaVersion)
 	if err != nil {
-		return def, fmt.Errorf("解析应用设置文件失败: %w", err)
+		if errors.Is(err, storage.ErrUnsupportedVersion) {
+			return def, fmt.Errorf("解析应用设置文件失败: %w", err)
+		}
+		return s.quarantineCorruptSettingsLocked(err)
 	}
 	out := def
 	if err := json.Unmarshal(payload, &out); err != nil {
-		return def, fmt.Errorf("解析应用设置文件失败: %w", err)
+		return s.quarantineCorruptSettingsLocked(err)
 	}
 	return normalizeAppSettings(out), nil
+}
+
+func (s *Store) quarantineCorruptSettingsLocked(cause error) (AppSettings, error) {
+	def := DefaultSettings()
+	backupPath, err := storage.QuarantineCorruptFile(s.settingsPath, time.Now())
+	if err != nil {
+		return def, fmt.Errorf("隔离损坏的应用设置文件失败: %w", errors.Join(cause, err))
+	}
+	slog.Warn("应用设置文件已损坏，已隔离并恢复默认设置", "backup", backupPath, "error", cause)
+	return def, nil
 }
 
 func (s *Store) writeSettingsLocked(settings AppSettings) error {
@@ -113,7 +130,7 @@ func (s *Store) writeSettingsLocked(settings AppSettings) error {
 	if err != nil {
 		return err
 	}
-	return storage.WritePrivateFile(s.settingsPath, append(data, '\n'))
+	return storage.WriteManagedFile(s.rootDir, s.settingsPath, append(data, '\n'))
 }
 
 func normalizeAppSettings(settings AppSettings) AppSettings {

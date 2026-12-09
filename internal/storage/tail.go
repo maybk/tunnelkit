@@ -73,18 +73,19 @@ func TailFile(path string, maxBytes int64) (LogTail, error) {
 	return LogTail{Content: content, Exists: true, ModTime: info.ModTime()}, nil
 }
 
-// OpenAppendPrivateFile 确保私有父目录存在后，以不跟随符号链接与重解析点的方式
-// 打开或创建常规私有文件用于追加写入（Unix 0600，Windows 继承受保护 DACL）。
-func OpenAppendPrivateFile(path string) (*os.File, error) {
-	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
+// OpenManagedAppendFile 在受管目录 rootDir 内逐级防链接并加固目录权限后，
+// 以不跟随符号链接与重解析点的方式打开或创建常规私有日志文件用于追加写入。
+func OpenManagedAppendFile(rootDir, path string) (*os.File, error) {
+	if err := EnsureManagedDir(rootDir, filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	return openPrivateWriteNoFollow(path, true)
 }
 
-// ResetFile 确保私有父目录存在后，以不跟随符号链接与重解析点的方式创建或清空指定常规日志文件。
-func ResetFile(path string) error {
-	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
+// ResetManagedFile 在受管目录 rootDir 内逐级防链接并加固目录权限后，
+// 以不跟随符号链接与重解析点的方式创建或清空指定常规日志文件。
+func ResetManagedFile(rootDir, path string) error {
+	if err := EnsureManagedDir(rootDir, filepath.Dir(path)); err != nil {
 		return err
 	}
 	f, err := openPrivateWriteNoFollow(path, false)

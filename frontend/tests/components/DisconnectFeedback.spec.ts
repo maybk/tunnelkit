@@ -85,7 +85,7 @@ describe('fast disconnect feedback', () => {
     const button = wrapper.get('[data-testid="vpn-connect-toggle"]')
     const disconnecting = store.disconnect()
     await nextTick()
-    expect(button.text()).toBe('正在断开…')
+    expect(button.text()).toBe('断开中…')
     receive(
       createTestVpnState({
         status: 'disconnecting',
@@ -97,12 +97,12 @@ describe('fast disconnect feedback', () => {
     receive(createTestVpnState({ profileId: 'profile-1' }))
     await nextTick()
     expect(store.busyAction).toBe(true)
-    expect(button.text()).toBe('正在断开…')
+    expect(button.text()).toBe('断开中…')
     vi.advanceTimersByTime(350)
     await nextTick()
     expect(button.text()).toBe('连接')
     expect(button.attributes('aria-busy')).toBe('false')
-    expect(button.find('.animate-spin').exists()).toBe(false)
+    expect(button.get('svg').classes()).not.toContain('motion-safe:animate-spin')
     finish()
     await disconnecting
     await nextTick()

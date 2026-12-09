@@ -44,31 +44,64 @@ describe('VPN feedback continuity', () => {
       props: { profile: createTestProfile(), state },
     })
     const button = wrapper.get('[data-testid="vpn-connect-toggle"]')
+    expect(wrapper.classes()).toContain('surface-tone-brand')
+    expect(button.attributes('data-size')).toBe('lg')
+    expect(button.classes()).toContain('min-w-26')
+    expect(button.classes()).toContain('px-3')
     await wrapper.setProps({
       busy: true,
       pendingAction: { kind: 'connect', profileId: 'profile-1' },
     })
-    expect(button.find('.animate-spin').exists()).toBe(true)
+    expect(button.get('svg').classes()).toContain('motion-safe:animate-spin')
     expect(button.attributes('aria-busy')).toBe('true')
     expect(button.attributes('disabled')).toBeDefined()
     await wrapper.setProps({
       state: { ...state, status: 'connecting', phase: 'connecting', profileId: 'profile-1' },
       pendingAction: null,
     })
+    expect(wrapper.classes()).toContain('surface-tone-warning')
+    expect(button.text()).toBe('取消')
+    expect(button.attributes('data-variant')).toBe('outline')
+    expect(button.attributes('aria-busy')).toBe('true')
+    expect(button.get('svg').classes()).toContain('motion-safe:animate-spin')
     expect(button.attributes('disabled')).toBeUndefined()
     await wrapper.setProps({ canceling: true })
-    expect(button.text()).toBe('正在取消…')
+    expect(button.text()).toBe('取消中…')
+    expect(button.attributes('data-variant')).toBe('outline')
+    expect(button.attributes('aria-busy')).toBe('true')
+    expect(button.get('svg').classes()).toContain('motion-safe:animate-spin')
     expect(button.attributes('disabled')).toBeDefined()
+    await wrapper.setProps({
+      state: { ...state, status: 'connected', phase: 'connected', profileId: 'profile-1' },
+      busy: false,
+      canceling: false,
+    })
+    expect(wrapper.classes()).toContain('surface-tone-success')
+    expect(button.text()).toBe('断开')
+    expect(button.attributes('data-variant')).toBe('destructive')
+    await wrapper.setProps({
+      state: { ...state, status: 'connected', phase: 'connected', profileId: 'other-profile' },
+    })
+    expect(button.text()).toBe('切换')
+    expect(button.attributes('data-variant')).toBe('default')
     await wrapper.setProps({
       state: { ...state, status: 'disconnecting', phase: 'disconnecting', profileId: 'profile-1' },
       canceling: false,
     })
-    expect(button.attributes('data-variant')).toBe('outline')
+    expect(button.text()).toBe('断开中…')
+    expect(button.attributes('data-variant')).toBe('destructive')
     expect(wrapper.get('[data-testid="vpn-connect-toggle"]').element).toBe(button.element)
     await wrapper.setProps({ busy: false, state })
     expect(button.text()).toBe('连接')
     expect(button.attributes('aria-busy')).toBe('false')
-    expect(button.find('.animate-spin').exists()).toBe(false)
+    expect(button.get('svg').classes()).not.toContain('motion-safe:animate-spin')
+    await wrapper.setProps({
+      state: createTestVpnState({
+        profileId: 'profile-1',
+        error: { message: '连接失败', hint: '', trustedCert: '' },
+      }),
+    })
+    expect(wrapper.classes()).toContain('surface-tone-danger')
     wrapper.unmount()
   })
 })

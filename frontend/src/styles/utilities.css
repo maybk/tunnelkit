@@ -2,17 +2,7 @@
  * Kit Instrument · Desktop Chrome, Surface & Theme Utilities
  * ========================================================================== */
 
-@layer utilities {
-  .app-drag-region {
-    --wails-draggable: drag;
-    -webkit-app-region: drag;
-  }
-
-  .app-no-drag {
-    --wails-draggable: no-drag;
-    -webkit-app-region: no-drag;
-  }
-
+@layer components {
   .surface-card {
     background-color: var(--card);
     color: var(--card-foreground);
@@ -31,6 +21,59 @@
   .surface-card-interactive:hover {
     box-shadow: var(--shadow-card-hover);
     border-color: var(--input);
+  }
+}
+
+@layer utilities {
+  .app-drag-region {
+    --wails-draggable: drag;
+    -webkit-app-region: drag;
+  }
+
+  .app-no-drag {
+    --wails-draggable: no-drag;
+    -webkit-app-region: no-drag;
+  }
+
+  /* 语义色温渐变表面：随亮暗模式自适应，保持克制通透。 */
+  .surface-tone-brand {
+    background-image: linear-gradient(
+      108deg,
+      color-mix(in oklab, var(--tone-brand-soft) 52%, var(--card)) 0%,
+      var(--card) 58%
+    );
+  }
+
+  .surface-tone-info {
+    background-image: linear-gradient(
+      108deg,
+      color-mix(in oklab, var(--tone-info-soft) 68%, var(--card)) 0%,
+      var(--card) 60%
+    );
+  }
+
+  .surface-tone-success {
+    background-image: linear-gradient(
+      108deg,
+      color-mix(in oklab, var(--tone-success-soft) 82%, var(--card)) 0%,
+      var(--card) 62%
+    );
+  }
+
+  .surface-tone-warning {
+    background-image: linear-gradient(
+      108deg,
+      color-mix(in oklab, var(--tone-warning-soft) 72%, var(--card)) 0%,
+      var(--card) 60%
+    );
+  }
+
+  .surface-tone-danger {
+    background-image: linear-gradient(
+      108deg,
+      color-mix(in oklab, var(--tone-danger-soft) 78%, var(--card)) 0%,
+      var(--card) 62%
+    );
   }
 
   .update-progress-indeterminate {

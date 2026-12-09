@@ -11,6 +11,7 @@ export interface ToneStyleSet {
   softBg: string
   solidBg: string
   panel: string
+  surface: string
 }
 
 export const TONE_CLASSES: Record<Tone, ToneStyleSet> = {
@@ -25,6 +26,7 @@ export const TONE_CLASSES: Record<Tone, ToneStyleSet> = {
     softBg: 'bg-tone-neutral-soft',
     solidBg: 'bg-tone-neutral-solid',
     panel: 'bg-tone-neutral-soft border-tone-neutral-border text-tone-neutral-fg',
+    surface: 'ring-1 ring-border/70',
   },
   brand: {
     tone: 'brand',
@@ -37,6 +39,7 @@ export const TONE_CLASSES: Record<Tone, ToneStyleSet> = {
     softBg: 'bg-tone-brand-soft',
     solidBg: 'bg-tone-brand-solid',
     panel: 'bg-tone-brand-soft border-tone-brand-border text-tone-brand-fg',
+    surface: 'surface-tone-brand ring-1 ring-tone-brand-border/50',
   },
   info: {
     tone: 'info',
@@ -49,6 +52,7 @@ export const TONE_CLASSES: Record<Tone, ToneStyleSet> = {
     softBg: 'bg-tone-info-soft',
     solidBg: 'bg-tone-info-solid',
     panel: 'bg-tone-info-soft border-tone-info-border text-tone-info-fg',
+    surface: 'surface-tone-info ring-1 ring-tone-info-border/70',
   },
   success: {
     tone: 'success',
@@ -61,6 +65,7 @@ export const TONE_CLASSES: Record<Tone, ToneStyleSet> = {
     softBg: 'bg-tone-success-soft',
     solidBg: 'bg-tone-success-solid',
     panel: 'bg-tone-success-soft border-tone-success-border text-tone-success-fg',
+    surface: 'surface-tone-success ring-1 ring-tone-success-border/75',
   },
   warning: {
     tone: 'warning',
@@ -73,6 +78,7 @@ export const TONE_CLASSES: Record<Tone, ToneStyleSet> = {
     softBg: 'bg-tone-warning-soft',
     solidBg: 'bg-tone-warning-solid',
     panel: 'bg-tone-warning-soft border-tone-warning-border text-tone-warning-fg',
+    surface: 'surface-tone-warning ring-1 ring-tone-warning-border/80',
   },
   danger: {
     tone: 'danger',
@@ -85,6 +91,7 @@ export const TONE_CLASSES: Record<Tone, ToneStyleSet> = {
     softBg: 'bg-tone-danger-soft',
     solidBg: 'bg-tone-danger-solid',
     panel: 'bg-tone-danger-soft border-tone-danger-border text-tone-danger-fg',
+    surface: 'surface-tone-danger ring-1 ring-tone-danger-border/80',
   },
 }
 

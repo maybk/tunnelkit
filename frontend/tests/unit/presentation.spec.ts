@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { buildUpdateViewModel, getAboutUpdateActionLabel } from '@/presentation/update'
+import { resolveVpnHeroView } from '@/presentation/vpn'
 import type { UpdateInfo } from '@/types/update'
+import { createTestVpnState } from '../fixtures/profiles'
 
 const sampleInfo: UpdateInfo = {
   currentVersion: '1.1.5',
@@ -109,6 +111,190 @@ describe('update presentation helpers', () => {
       metaText: '请稍候',
       isIndeterminate: true,
       isLocked: true,
+    })
+  })
+})
+
+describe('VPN hero presentation helpers', () => {
+  it('derives hero tone, icons, error banner, and actions across every lifecycle state', () => {
+    const idle = createTestVpnState()
+    expect(resolveVpnHeroView({ profileId: 'profile-1', state: idle })).toEqual({
+      tone: 'brand',
+      title: '未连接',
+      iconKind: 'idle',
+      error: null,
+      action: {
+        label: '连接',
+        variant: 'default',
+        iconKind: 'power',
+        disabled: false,
+        loading: false,
+      },
+    })
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: idle,
+        busy: true,
+        pendingAction: { kind: 'connect', profileId: 'profile-1' },
+      }).action,
+    ).toEqual({
+      label: '连接',
+      variant: 'default',
+      iconKind: 'loading',
+      disabled: true,
+      loading: true,
+    })
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({
+          profileId: 'profile-1',
+          status: 'connecting',
+          phase: 'authenticating',
+        }),
+      }),
+    ).toEqual({
+      tone: 'warning',
+      title: '正在验证身份…',
+      iconKind: 'loading',
+      error: null,
+      action: {
+        label: '取消',
+        variant: 'outline',
+        iconKind: 'loading',
+        disabled: false,
+        loading: true,
+      },
+    })
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({
+          profileId: 'profile-1',
+          status: 'connecting',
+          phase: 'connecting',
+        }),
+        canceling: true,
+      }).action,
+    ).toEqual({
+      label: '取消中…',
+      variant: 'outline',
+      iconKind: 'loading',
+      disabled: true,
+      loading: true,
+    })
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({
+          profileId: 'profile-1',
+          status: 'connected',
+          phase: 'connected',
+        }),
+      }),
+    ).toEqual({
+      tone: 'success',
+      title: '已连接',
+      iconKind: 'connected',
+      error: null,
+      action: {
+        label: '断开',
+        variant: 'destructive',
+        iconKind: 'power',
+        disabled: false,
+        loading: false,
+      },
+    })
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({
+          profileId: 'profile-1',
+          status: 'connected',
+          phase: 'connected',
+        }),
+        disconnectFeedback: true,
+      }).action,
+    ).toEqual({
+      label: '断开中…',
+      variant: 'destructive',
+      iconKind: 'loading',
+      disabled: true,
+      loading: true,
+    })
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({
+          profileId: 'other-profile',
+          status: 'connected',
+          phase: 'connected',
+        }),
+      }).action,
+    ).toEqual({
+      label: '切换',
+      variant: 'default',
+      iconKind: 'switch',
+      disabled: false,
+      loading: false,
+    })
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({
+          profileId: 'other-profile',
+          status: 'connecting',
+          phase: 'connecting',
+        }),
+      }).action.disabled,
+    ).toBe(true)
+
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({
+          profileId: 'other-profile',
+          status: 'connected',
+          phase: 'connected',
+        }),
+        pendingAction: { kind: 'disconnect', profileId: 'profile-1' },
+      }).action,
+    ).toEqual({
+      label: '切换',
+      variant: 'default',
+      iconKind: 'switch',
+      disabled: false,
+      loading: false,
+    })
+
+    const error = { message: '认证失败', hint: '请检查密码', trustedCert: '' }
+    expect(
+      resolveVpnHeroView({
+        profileId: 'profile-1',
+        state: createTestVpnState({ profileId: 'profile-1', error }),
+      }),
+    ).toMatchObject({
+      tone: 'danger',
+      iconKind: 'error',
+      error,
+    })
+    expect(
+      resolveVpnHeroView({
+        profileId: 'other-profile',
+        state: createTestVpnState({ profileId: 'profile-1', error }),
+      }),
+    ).toMatchObject({
+      tone: 'brand',
+      iconKind: 'idle',
+      error: null,
     })
   })
 })

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"sync"
 
 	"tunnelkit/internal/credentials"
@@ -96,6 +98,115 @@ func (v *secretVault) load(profileID string) (string, error) {
 	return v.sealer.Decrypt(sealed)
 }
 
+// loadAll 读取并解密当前密码库中所有条目，供含密备份导出使用；调用方使用后须及时 clear 归零。
+func (v *secretVault) loadAll() (map[string]string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	secrets, err := v.readMap()
+	if err != nil {
+		return nil, err
+	}
+	if len(secrets) == 0 {
+		return map[string]string{}, nil
+	}
+	plaintexts := make(map[string]string, len(secrets))
+	for _, id := range slices.Sorted(maps.Keys(secrets)) {
+		plain, decErr := v.sealer.Decrypt(secrets[id])
+		if decErr != nil {
+			clear(plaintexts)
+			return nil, wrapSecretError("读取已保存密码失败", decErr, false)
+		}
+		plaintexts[id] = plain
+	}
+	return plaintexts, nil
+}
+
+// prepareBackupPayload 在内存中计算备份导入后的加密密码库文档字节（不修改现存 secrets.json）。
+// 合并模式仅加密追加新增配置的密码并保留全部旧密文；替换模式在恢复密码时重建密文库，不恢复密码时仅保留 retainedIDs 对应旧密文。
+func (v *secretVault) prepareBackupPayload(
+	mode BackupImportMode,
+	restoreSecrets bool,
+	incomingPasswords map[string]string,
+	retainedIDs map[string]struct{},
+) (data []byte, changed bool, err error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	secrets, err := v.readMap()
+	if err != nil {
+		return nil, false, wrapSecretError("读取密码文件失败", err, false)
+	}
+
+	switch mode {
+	case BackupImportModeMerge:
+		if !restoreSecrets || len(incomingPasswords) == 0 {
+			return nil, false, nil
+		}
+		hasExisting := len(secrets) > 0
+		next := make(map[string]credentials.Sealed, len(secrets)+len(incomingPasswords))
+		maps.Copy(next, secrets)
+		for _, id := range slices.Sorted(maps.Keys(incomingPasswords)) {
+			var sealed credentials.Sealed
+			if hasExisting {
+				sealed, err = v.sealer.EncryptWithExistingKey(incomingPasswords[id])
+			} else {
+				sealed, err = v.sealer.Encrypt(incomingPasswords[id])
+			}
+			if err != nil {
+				return nil, false, wrapSecretError("写入导入密码失败", err, hasExisting)
+			}
+			next[id] = sealed
+		}
+		encoded, marshalErr := marshalSecretsDocument(next)
+		if marshalErr != nil {
+			return nil, false, marshalErr
+		}
+		return encoded, true, nil
+
+	case BackupImportModeReplace:
+		if !restoreSecrets {
+			if len(secrets) == 0 {
+				return nil, false, nil
+			}
+			pruned := make(map[string]credentials.Sealed, len(secrets))
+			for id, sealed := range secrets {
+				if _, keep := retainedIDs[id]; keep {
+					pruned[id] = sealed
+				}
+			}
+			if len(pruned) == len(secrets) {
+				return nil, false, nil
+			}
+			encoded, marshalErr := marshalSecretsDocument(pruned)
+			if marshalErr != nil {
+				return nil, false, marshalErr
+			}
+			return encoded, true, nil
+		}
+
+		if len(incomingPasswords) == 0 && len(secrets) == 0 {
+			return nil, false, nil
+		}
+		next := make(map[string]credentials.Sealed, len(incomingPasswords))
+		for _, id := range slices.Sorted(maps.Keys(incomingPasswords)) {
+			sealed, encErr := v.sealer.Encrypt(incomingPasswords[id])
+			if encErr != nil {
+				return nil, false, wrapSecretError("写入导入密码失败", encErr, false)
+			}
+			next[id] = sealed
+		}
+		encoded, marshalErr := marshalSecretsDocument(next)
+		if marshalErr != nil {
+			return nil, false, marshalErr
+		}
+		return encoded, true, nil
+
+	default:
+		return nil, false, fmt.Errorf("不支持的导入模式: %q", mode)
+	}
+}
+
 func (v *secretVault) has(profileID string) (bool, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -162,12 +273,20 @@ func (v *secretVault) readMap() (map[string]credentials.Sealed, error) {
 	return m, nil
 }
 
-func (v *secretVault) writeMap(m map[string]credentials.Sealed) error {
+func marshalSecretsDocument(m map[string]credentials.Sealed) ([]byte, error) {
 	data, err := storage.MarshalDocument(secretSchemaVersion, m)
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func (v *secretVault) writeMap(m map[string]credentials.Sealed) error {
+	data, err := marshalSecretsDocument(m)
 	if err != nil {
 		return err
 	}
-	return storage.WriteManagedFile(v.rootDir, v.secretsPath, append(data, '\n'))
+	return storage.WriteManagedFile(v.rootDir, v.secretsPath, data)
 }
 
 func hasOtherSecretKey(existing map[string]credentials.Sealed, target string) bool {

@@ -28,13 +28,14 @@ func WriteManagedFile(rootDir, path string, data []byte) error {
 	return writeAtomicInDir(path, data, 0o600, RestrictPrivateFile)
 }
 
-// WritePrivateFile 以仅当前用户可读写权限原子写入独立路径文件，且不隐式修改已存在父目录的权限
-// （适用于导出到用户外部目录等非受管路径场景）；受管目录内写入请使用 WriteManagedFile。
+// WritePrivateFile 向外部用户路径以私有权限原子写入文件，且不修改已存在父目录的权限：
+// 允许父目录为符号链接、Windows 联接点或云同步目录（如 macOS /tmp、Windows OneDrive 桌面），
+// 仍拒绝覆写符号链接目标与目录/非常规文件；受管目录 ~/.tunnelkit 内写入请使用 WriteManagedFile。
 func WritePrivateFile(path string, data []byte) error {
-	if err := ensureNonSymlinkParentDir(path); err != nil {
+	if err := ensureExternalParentDir(path); err != nil {
 		return err
 	}
-	if err := rejectNonRegularTarget(path); err != nil {
+	if err := rejectExternalNonRegularTarget(path); err != nil {
 		return err
 	}
 	return writeAtomicInDir(path, data, 0o600, RestrictPrivateFile)
@@ -47,6 +48,15 @@ func WriteFileWithHook(path string, data []byte, perm os.FileMode, beforeRename 
 		return err
 	}
 	return writeAtomicInDir(path, data, perm, beforeRename)
+}
+
+// WritePrivateStagedFile 在已存在的常规非链接目录内以私有权限（Unix 0600 / Windows 受保护 DACL）
+// 创建并刷盘暂存文件，返回暂存文件路径供多文件提交事务后续原子重命名落位；失败时自动清理。
+func WritePrivateStagedFile(dir, pattern string, data []byte) (string, error) {
+	if _, err := StatDirNoFollow(dir); err != nil {
+		return "", err
+	}
+	return writeTempSyncedFile(dir, pattern, data, 0o600, RestrictPrivateFile)
 }
 
 // QuarantineCorruptFile 校验父目录与 path 均为常规非链接节点后，将其原子重命名为 <path>.corrupt-<UTC-timestamp>
@@ -81,18 +91,6 @@ func QuarantineCorruptFile(path string, now time.Time) (string, error) {
 	return "", &os.PathError{Op: "rename", Path: path, Err: fs.ErrExist}
 }
 
-// ensureNonSymlinkParentDir 校验父目录非符号链接或重解析点；仅当父目录尚不存在时以 0700 创建，
-// 绝不改写已存在父目录的权限或 ACL。
-func ensureNonSymlinkParentDir(path string) error {
-	parent := filepath.Dir(path)
-	if _, err := StatDirNoFollow(parent); err == nil {
-		return nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return os.MkdirAll(parent, 0o700)
-}
-
 func rejectNonRegularTarget(path string) error {
 	_, err := StatRegularNoFollow(path)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
@@ -101,11 +99,60 @@ func rejectNonRegularTarget(path string) error {
 	return err
 }
 
-func writeAtomicInDir(path string, data []byte, perm os.FileMode, beforeRename func(tmpPath string) error) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+func ensureExternalParentDir(path string) error {
+	parent := filepath.Dir(path)
+	info, err := os.Stat(parent)
+	if err == nil {
+		if !info.IsDir() {
+			return &os.PathError{Op: "stat", Path: parent, Err: os.ErrInvalid}
+		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.MkdirAll(parent, 0o700)
+}
+
+func rejectExternalNonRegularTarget(path string) error {
+	linfo, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return &os.PathError{Op: "stat", Path: path, Err: os.ErrInvalid}
+	}
+	return nil
+}
+
+func writeAtomicInDir(path string, data []byte, perm os.FileMode, beforeRename func(tmpPath string) error) error {
+	dir := filepath.Dir(path)
+	tmpPath, err := writeTempSyncedFile(dir, "."+filepath.Base(path)+".tmp-*", data, perm, beforeRename)
+	if err != nil {
+		return err
+	}
+	if err := RenameWithRetry(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+func writeTempSyncedFile(dir, pattern string, data []byte, perm os.FileMode, afterClose func(tmpPath string) error) (string, error) {
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
 	}
 	tmpPath := tmp.Name()
 	cleanup := func() {
@@ -115,30 +162,25 @@ func writeAtomicInDir(path string, data []byte, perm os.FileMode, beforeRename f
 
 	if err := tmp.Chmod(perm); err != nil {
 		cleanup()
-		return err
+		return "", err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		cleanup()
-		return err
+		return "", err
 	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
-		return err
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
 	}
-	if beforeRename != nil {
-		if err := beforeRename(tmpPath); err != nil {
+	if afterClose != nil {
+		if err := afterClose(tmpPath); err != nil {
 			_ = os.Remove(tmpPath)
-			return err
+			return "", err
 		}
 	}
-	if err := RenameWithRetry(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	_ = SyncDir(dir)
-	return nil
+	return tmpPath, nil
 }

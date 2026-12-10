@@ -144,6 +144,56 @@ func TestLegacyV11BootstrapMigrationEndToEnd(t *testing.T) {
 	}
 }
 
+func TestBootstrapRecoversPendingBackupCommitBeforeReadingSettings(t *testing.T) {
+	// 构造一份已经提交 commit.json 但尚未把暂存设置与配置落位的崩溃现场。
+	root := t.TempDir()
+	seedRoot := t.TempDir()
+	seedStore := profile.NewStore(seedRoot)
+	saved, err := seedStore.Save(profile.Input{
+		Name:     "恢复测试网关",
+		Host:     "recover.example.com",
+		Username: "alice",
+		Password: "recover-password",
+	})
+	if err != nil {
+		t.Fatalf("seed Save: %v", err)
+	}
+	if _, err := seedStore.PatchSettings(profile.SettingsPatch{Theme: new("dark")}); err != nil {
+		t.Fatalf("seed PatchSettings: %v", err)
+	}
+
+	restoreDir := storage.BackupRestoreDir(root)
+	if err := storage.EnsureManagedDir(root, restoreDir); err != nil {
+		t.Fatalf("EnsureManagedDir: %v", err)
+	}
+	copyFileBytes(t, storage.ProfilesPath(seedRoot), filepath.Join(restoreDir, "stage-profiles-boot"))
+	copyFileBytes(t, storage.SettingsPath(seedRoot), filepath.Join(restoreDir, "stage-settings-boot"))
+	commitJSON := []byte(`{"schemaVersion":1,"entries":[{"target":"settings","stageName":"stage-settings-boot"},{"target":"profiles","stageName":"stage-profiles-boot"}]}`)
+	if err := storage.WriteManagedFile(root, filepath.Join(restoreDir, "commit.json"), commitJSON); err != nil {
+		t.Fatalf("write commit.json: %v", err)
+	}
+
+	// 模拟 app.Run 启动早期顺序：HardenExistingLayout -> NewStore -> RecoverPendingBackup -> GetSettings。
+	if err := storage.HardenExistingLayout(root); err != nil {
+		t.Fatalf("HardenExistingLayout: %v", err)
+	}
+	store := profile.NewStore(root)
+	if err := store.RecoverPendingBackup(); err != nil {
+		t.Fatalf("RecoverPendingBackup: %v", err)
+	}
+	settings, err := store.GetSettings()
+	if err != nil || settings.Theme != "dark" {
+		t.Fatalf("GetSettings after RecoverPendingBackup = (%+v, %v)", settings, err)
+	}
+	list, err := store.List()
+	if err != nil || len(list) != 1 || list[0].ID != saved.ID {
+		t.Fatalf("List after RecoverPendingBackup = (%+v, %v)", list, err)
+	}
+	if _, err := os.Lstat(restoreDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected backup-restore dir cleaned after recovery, stat err = %v", err)
+	}
+}
+
 func copyFileBytes(t *testing.T, src, dst string) {
 	t.Helper()
 	raw, err := os.ReadFile(src)

@@ -298,13 +298,20 @@ func TestWritePrivateFileDoesNotMutateExistingParentDirAndRejectsSymlinkTarget(t
 			t.Fatalf("symlink target mutated: (%q, %v)", string(got), err)
 		}
 
-		// 拒绝通过符号链接父目录写入。
+		// 允许外部父目录为符号链接（如 macOS /tmp 或同步目录），写入成功且不修改父目录权限。
 		linkParent := filepath.Join(sharedDir, "parent-link")
-		if err := os.Symlink(dirTarget, linkParent); err != nil {
+		if err := os.Symlink(sharedDir, linkParent); err != nil {
 			t.Fatal(err)
 		}
-		if err := WritePrivateFile(filepath.Join(linkParent, "file.json"), []byte("x")); !errors.Is(err, os.ErrInvalid) {
-			t.Fatalf("WritePrivateFile(symlink parent) = %v, want os.ErrInvalid", err)
+		viaLink := filepath.Join(linkParent, "via-link.json")
+		if err := WritePrivateFile(viaLink, []byte("via-link\n")); err != nil {
+			t.Fatalf("WritePrivateFile(symlink parent) = %v, want nil", err)
+		}
+		if HasBroadPermissions(viaLink) {
+			t.Fatal("expected file written via symlink parent to be private")
+		}
+		if info, err := os.Stat(sharedDir); err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("WritePrivateFile via symlink parent mutated dir perm: info=%v err=%v", info, err)
 		}
 	}
 }

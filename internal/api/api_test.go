@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -298,5 +299,142 @@ func TestSystemAPIAndUpdateAPI(t *testing.T) {
 	}
 	if !preHookCalled.Load() || !restarted.Load() {
 		t.Fatalf("expected preHookCalled=true and restarted=true, got pre=%v restart=%v", preHookCalled.Load(), restarted.Load())
+	}
+}
+
+func TestProfileAPIBackupWorkflowAndBusyGuard(t *testing.T) {
+	// 1. 准备导出源备份归档。
+	srcRoot := t.TempDir()
+	srcStore := profile.NewStore(srcRoot)
+	srcAPI := NewProfileAPI(srcStore, nil, nil, nil)
+	if _, err := srcAPI.Save(profile.Input{
+		Name:     "备份网关",
+		Host:     "backup.example.com",
+		Port:     443,
+		Username: "bob",
+		Password: "backup-password-123",
+	}); err != nil {
+		t.Fatalf("seed Save failed: %v", err)
+	}
+	dark := "dark"
+	if _, err := srcAPI.SaveSettings(profile.SettingsPatch{Theme: &dark}); err != nil {
+		t.Fatalf("seed SaveSettings failed: %v", err)
+	}
+	zipPath := filepath.Join(t.TempDir(), "export.zip")
+	if _, err := srcAPI.ExportBackupArchive(zipPath, profile.BackupExportOptions{
+		IncludeSecrets: true,
+		Passphrase:     "ApiBackupPass#2026",
+	}); err != nil {
+		t.Fatalf("ExportBackupArchive failed: %v", err)
+	}
+
+	// 2. 在目标端建立活跃 VPN 连接。
+	dstRoot := t.TempDir()
+	dstStore := profile.NewStore(dstRoot)
+	launcher := newFakeLauncher()
+	vpnSvc := vpn.NewService(dstRoot, dstStore, launcher)
+
+	var changedCount atomic.Int32
+	var settingsChanges []profile.AppSettings
+	dstAPI := NewProfileAPI(dstStore, vpnSvc, func() {
+		changedCount.Add(1)
+	}, func(s profile.AppSettings) {
+		settingsChanges = append(settingsChanges, s)
+	})
+	vpnAPI := NewVPNAPI(vpnSvc)
+
+	localProf, err := dstAPI.Save(profile.Input{
+		Name:     "本地网关",
+		Host:     "local.example.com",
+		Port:     443,
+		Username: "alice",
+		Password: "local-password-123",
+	})
+	if err != nil {
+		t.Fatalf("dst Save failed: %v", err)
+	}
+	if err := vpnAPI.Connect(context.Background(), localProf.ID); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for vpnAPI.State().Status != vpn.StatusConnected && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if vpnAPI.State().Status != vpn.StatusConnected {
+		t.Fatalf("expected Connected state, got %+v", vpnAPI.State())
+	}
+
+	// 3. 连接中允许只读预检、导出与「合并导入」（绝不打断活跃 VPN）。
+	inspect, err := dstAPI.InspectBackupArchive(zipPath)
+	if err != nil || inspect.NewProfileCount != 1 || inspect.LocalProfileCount != 1 {
+		t.Fatalf("InspectBackupArchive during active VPN = (%+v, %v)", inspect, err)
+	}
+	activeExportPath := filepath.Join(t.TempDir(), "active-export.zip")
+	if _, err := dstAPI.ExportBackupArchive(activeExportPath, profile.BackupExportOptions{}); err != nil {
+		t.Fatalf("ExportBackupArchive during active VPN should succeed, got: %v", err)
+	}
+
+	beforeChanged := changedCount.Load()
+	mergeRes, err := dstAPI.ImportBackupArchive(context.Background(), zipPath, profile.BackupImportOptions{
+		Mode:           profile.BackupImportModeMerge,
+		RestoreSecrets: true,
+		Passphrase:     "ApiBackupPass#2026",
+	})
+	if err != nil {
+		t.Fatalf("merge ImportBackupArchive during active VPN failed: %v", err)
+	}
+	if mergeRes.ImportedCount != 1 || len(mergeRes.Profiles) != 2 || !mergeRes.SecretsRestored || mergeRes.SettingsRestored || mergeRes.DisconnectedActiveVPN {
+		t.Fatalf("unexpected merge result: %+v", mergeRes)
+	}
+	if vpnAPI.State().Status != vpn.StatusConnected {
+		t.Fatalf("merge import must keep active VPN connected, got %+v", vpnAPI.State())
+	}
+	if changedCount.Load() != beforeChanged+1 {
+		t.Fatalf("expected onChanged incremented after merge import")
+	}
+	if len(settingsChanges) != 0 {
+		t.Fatalf("merge import must not trigger onSettingsChanged, got %+v", settingsChanges)
+	}
+
+	// 4. 连接中替换导入但口令错误：先校验口令失败，绝不误断活跃 VPN！
+	if _, err := dstAPI.ImportBackupArchive(context.Background(), zipPath, profile.BackupImportOptions{
+		Mode:           profile.BackupImportModeReplace,
+		RestoreSecrets: true,
+		Passphrase:     "wrong-passphrase",
+	}); err == nil {
+		t.Fatal("replace ImportBackupArchive with wrong passphrase must fail")
+	}
+	if vpnAPI.State().Status != vpn.StatusConnected {
+		t.Fatalf("wrong passphrase must not disconnect active VPN, got %+v", vpnAPI.State())
+	}
+
+	// 5. 连接中替换导入且口令正确：原子先断开活跃连接，再替换配置并通知设置变更。
+	replaceRes, err := dstAPI.ImportBackupArchive(context.Background(), zipPath, profile.BackupImportOptions{
+		Mode:           profile.BackupImportModeReplace,
+		RestoreSecrets: true,
+		Passphrase:     "ApiBackupPass#2026",
+	})
+	if err != nil {
+		t.Fatalf("replace ImportBackupArchive during active VPN failed: %v", err)
+	}
+	if replaceRes.ImportedCount != 1 || len(replaceRes.Profiles) != 1 || !replaceRes.SettingsRestored || !replaceRes.DisconnectedActiveVPN {
+		t.Fatalf("unexpected replace result: %+v", replaceRes)
+	}
+	if vpnAPI.State().Status != vpn.StatusDisconnected {
+		t.Fatalf("replace import must disconnect active VPN, got %+v", vpnAPI.State())
+	}
+	if len(settingsChanges) != 1 || settingsChanges[0].Theme != "dark" {
+		t.Fatalf("expected onSettingsChanged called with dark theme, got %+v", settingsChanges)
+	}
+
+	// 6. 自更新维护期间禁止导入备份。
+	if err := vpnSvc.BeginUpdate(context.Background()); err != nil {
+		t.Fatalf("BeginUpdate failed: %v", err)
+	}
+	defer vpnSvc.EndUpdate(false)
+	if _, err := dstAPI.ImportBackupArchive(context.Background(), zipPath, profile.BackupImportOptions{
+		Mode: profile.BackupImportModeMerge,
+	}); !errors.Is(err, ErrBackupImportMaintenance) {
+		t.Fatalf("ImportBackupArchive during maintenance = %v, want ErrBackupImportMaintenance", err)
 	}
 }

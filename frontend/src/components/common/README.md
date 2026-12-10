@@ -13,7 +13,7 @@
 - `PageTitle.vue`：工作区页面标题与父级面包屑组件。
 - `SegmentedControl.vue`：分段单选控制器。
 - `FieldGroup.vue`：表单字段容器（统一标签、描述与校验错误提示）。
-- `AppDialog.vue`：通用模态弹窗容器。
+- `AppDialog.vue`：通用模态弹窗容器（支持忙碌态防关闭锁定）。
 - `ConfirmDialog.vue`：二次确认对话框。
 - `EmptyState.vue`：空状态引导面板。
 - `NavItem.vue`：侧边栏垂直导航项组件（支持品牌激活竖条指示与状态圆点）。

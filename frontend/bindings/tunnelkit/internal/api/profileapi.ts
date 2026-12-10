@@ -26,6 +26,13 @@ export function Delete(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * ExportBackupArchive 将当前连接配置、应用设置与可选加密密码导出为 .zip 备份归档。
+ */
+export function ExportBackupArchive(destPath: string, opts: profile$0.BackupExportOptions): $CancellablePromise<string> {
+    return $Call.ByID(695837253, destPath, opts);
+}
+
+/**
  * FormatText 将当前表单 Input 渲染为 openfortivpn 兼容格式的配置文本（不落盘）。
  */
 export function FormatText($in: profile$0.Input, hasSavedPassword: boolean): $CancellablePromise<string> {
@@ -41,9 +48,29 @@ export function GetSettings(): $CancellablePromise<profile$0.AppSettings> {
     });
 }
 
+/**
+ * ImportBackupArchive 从外部备份归档导入配置并同步通知托盘、VPN 状态与应用设置监听方：
+ * 先校验归档与口令（失败不中断现有连接）；合并模式不打断活跃 VPN；
+ * 替换模式在独占操作门闩内自动先安全断开活跃连接再落盘。
+ */
+export function ImportBackupArchive(srcPath: string, opts: profile$0.BackupImportOptions): $CancellablePromise<profile$0.BackupImportResult> {
+    return $Call.ByID(806892924, srcPath, opts).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * InspectBackupArchive 预检备份归档摘要与差异计数，不修改任何本地文件。
+ */
+export function InspectBackupArchive(srcPath: string): $CancellablePromise<profile$0.BackupInspectResult> {
+    return $Call.ByID(2120353425, srcPath).then(($result: any) => {
+        return $$createType2($result);
+    });
+}
+
 export function List(): $CancellablePromise<profile$0.Profile[]> {
     return $Call.ByID(616204277).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType4($result);
     });
 }
 
@@ -52,13 +79,13 @@ export function List(): $CancellablePromise<profile$0.Profile[]> {
  */
 export function ParseText(base: profile$0.Input, text: string): $CancellablePromise<$models.ParsedProfileText> {
     return $Call.ByID(2237409271, base, text).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
 export function Save($in: profile$0.Input): $CancellablePromise<profile$0.Profile> {
     return $Call.ByID(2086666300, $in).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -73,12 +100,14 @@ export function SaveSettings(patch: profile$0.SettingsPatch): $CancellablePromis
 
 export function TrustCert(id: string, sha256: string): $CancellablePromise<profile$0.Profile> {
     return $Call.ByID(526083847, id, sha256).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
 // Private type creation functions
 const $$createType0 = profile$0.AppSettings.createFrom;
-const $$createType1 = profile$0.Profile.createFrom;
-const $$createType2 = $Create.Array($$createType1);
-const $$createType3 = $models.ParsedProfileText.createFrom;
+const $$createType1 = profile$0.BackupImportResult.createFrom;
+const $$createType2 = profile$0.BackupInspectResult.createFrom;
+const $$createType3 = profile$0.Profile.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = $models.ParsedProfileText.createFrom;

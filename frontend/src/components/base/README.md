@@ -7,6 +7,8 @@
 - `button/`：按钮组件及其专用变体规则。
 - `card/`：光学阴影卡片容器及其变体规则。
 - `AppSwitch.vue`：开关控件外观与交互适配。
+- `AppRadioGroup.vue`：单选分组容器，封装无障碍键盘导航与受控值同步。
+- `AppRadioGroupItem.vue`：无内置圆点的单选项原语，用于自定义选项卡片。
 - `AppInput.vue`：输入框样式适配。
 - `AppTextarea.vue`：多行输入框样式适配。
 - `AppLabel.vue`：字段标签排版适配。

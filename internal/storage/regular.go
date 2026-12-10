@@ -69,6 +69,19 @@ func ReadOpenRegularFileBounded(f RegularFile, maxBytes int64) ([]byte, os.FileI
 	return data, info, nil
 }
 
+// ReadExternalFileBounded 有界读取已通过边界校验的外部常规文件，允许操作系统解析符号链接
+// 或透明拉起 Windows OneDrive 等云同步占位文件，仍拒绝目录与非常规文件并在返回前关闭句柄。
+func ReadExternalFileBounded(path string, maxBytes int64) ([]byte, os.FileInfo, error) {
+	if maxBytes < 0 {
+		return nil, nil, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return readAndCloseBounded(f, path, maxBytes)
+}
+
 // ReadRegularFileBounded 拒绝符号链接、重解析点与非常规文件，有界读取内容并在返回前关闭句柄，
 // 避免 Windows 在后续原子重命名替换文件时因读句柄占用返回访问拒绝。
 func ReadRegularFileBounded(path string, maxBytes int64) ([]byte, os.FileInfo, error) {
@@ -79,6 +92,10 @@ func ReadRegularFileBounded(path string, maxBytes int64) ([]byte, os.FileInfo, e
 	if err != nil {
 		return nil, nil, err
 	}
+	return readAndCloseBounded(f, path, maxBytes)
+}
+
+func readAndCloseBounded(f *os.File, path string, maxBytes int64) ([]byte, os.FileInfo, error) {
 	closed := false
 	defer func() {
 		if !closed {

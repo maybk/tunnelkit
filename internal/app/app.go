@@ -116,6 +116,9 @@ func Run(assets embed.FS) error {
 	}
 
 	profileStore := profile.NewStore(rootDir)
+	if err := profileStore.RecoverPendingBackup(); err != nil {
+		slog.Warn("恢复未完成的备份导入事务失败", "error", err)
+	}
 	vpnService := vpn.NewService(rootDir, profileStore, vpn.NewDefaultLauncher())
 
 	var (

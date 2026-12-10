@@ -63,6 +63,11 @@ func TicketPath(rootDir string) string {
 	return SessionPath(rootDir)
 }
 
+// BackupRestoreDir 返回跨子域备份恢复提交事务目录路径（~/.tunnelkit/state/backup-restore）。
+func BackupRestoreDir(rootDir string) string {
+	return filepath.Join(StateDir(rootDir), "backup-restore")
+}
+
 // LogsDir 返回日志目录路径（~/.tunnelkit/logs）。
 func LogsDir(rootDir string) string {
 	return filepath.Join(rootDir, "logs")

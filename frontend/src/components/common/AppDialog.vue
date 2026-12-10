@@ -15,6 +15,7 @@ const props = withDefaults(
     title: string
     description?: string
     size?: AppDialogSize
+    busy?: boolean
     contentClass?: HTMLAttributes['class']
     bodyClass?: HTMLAttributes['class']
     footerClass?: HTMLAttributes['class']
@@ -22,16 +23,40 @@ const props = withDefaults(
   {
     description: undefined,
     size: 'md',
+    busy: false,
     contentClass: undefined,
     bodyClass: undefined,
     footerClass: undefined,
   },
 )
+
+const emit = defineEmits<{
+  'open-auto-focus': [event: Event]
+}>()
+
+const handleOpenChange = (next: boolean) => {
+  if (props.busy && !next) return
+  open.value = next
+}
+
+const preventDismissWhileBusy = (event: Event) => {
+  if (props.busy) {
+    event.preventDefault()
+  }
+}
 </script>
 
 <template>
-  <Dialog v-model:open="open">
-    <AppDialogContent :size="props.size" :class="cn('gap-0 p-0', props.contentClass)">
+  <Dialog :open="open" @update:open="handleOpenChange">
+    <AppDialogContent
+      :size="props.size"
+      :show-close-button="!props.busy"
+      :class="cn('gap-0 overflow-hidden p-0', props.contentClass)"
+      @escape-key-down="preventDismissWhileBusy"
+      @pointer-down-outside="preventDismissWhileBusy"
+      @interact-outside="preventDismissWhileBusy"
+      @open-auto-focus="emit('open-auto-focus', $event)"
+    >
       <DialogHeader class="shrink-0 border-b border-border/60 px-5 py-3.5 pr-12">
         <AppDialogTitle class="text-title font-semibold text-foreground">
           {{ title }}

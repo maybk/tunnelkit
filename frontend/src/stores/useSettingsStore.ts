@@ -122,6 +122,7 @@ export const useSettingsStore = defineStore('settings', () => {
     loaded,
     loadSettings,
     saveSettings,
+    applyRemoteSettings,
     startWatching,
     stopWatching,
   }

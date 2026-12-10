@@ -68,7 +68,7 @@ func (s *Store) readAll() ([]Profile, error) {
 	return valid, nil
 }
 
-func (s *Store) writeAll(profiles []Profile) error {
+func marshalProfilesDocument(profiles []Profile) ([]byte, error) {
 	// HasPassword 由 secretVault 实时计算，不落盘。
 	persisted := make([]Profile, len(profiles))
 	for i, p := range profiles {
@@ -77,7 +77,15 @@ func (s *Store) writeAll(profiles []Profile) error {
 	}
 	data, err := storage.MarshalDocument(profileSchemaVersion, persisted)
 	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func (s *Store) writeAll(profiles []Profile) error {
+	data, err := marshalProfilesDocument(profiles)
+	if err != nil {
 		return err
 	}
-	return storage.WriteManagedFile(s.rootDir, s.path, append(data, '\n'))
+	return storage.WriteManagedFile(s.rootDir, s.path, data)
 }

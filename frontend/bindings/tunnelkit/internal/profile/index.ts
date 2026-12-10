@@ -3,6 +3,11 @@
 
 export {
     AppSettings,
+    BackupExportOptions,
+    BackupImportMode,
+    BackupImportOptions,
+    BackupImportResult,
+    BackupInspectResult,
     Input,
     Profile,
     SettingsPatch

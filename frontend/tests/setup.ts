@@ -24,6 +24,10 @@ vi.mock('@wailsio/runtime', async () => {
     Browser: {
       OpenURL: vi.fn(),
     },
+    Dialogs: {
+      OpenFile: vi.fn(async () => ''),
+      SaveFile: vi.fn(async () => ''),
+    },
     System: {
       IsMac: vi.fn(() => true),
       IsWindows: vi.fn(() => false),

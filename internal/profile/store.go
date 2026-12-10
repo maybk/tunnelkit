@@ -16,13 +16,15 @@ var ErrNotFound = errors.New("未找到指定的连接配置")
 
 // Store 管理连接配置的增删改查及应用偏好设置持久化，密码交由 secretVault 加密保存。
 type Store struct {
-	rootDir          string
-	path             string
-	settingsPath     string
-	settingsRevision uint64
-	secrets          *secretVault
-	writeProfilesFn  func([]Profile) error
-	mu               sync.Mutex
+	rootDir             string
+	path                string
+	settingsPath        string
+	settingsRevision    uint64
+	secrets             *secretVault
+	writeProfilesFn     func([]Profile) error
+	backupCommitChecked bool
+	backupCommitHook    func(stage string) error
+	mu                  sync.Mutex
 }
 
 // NewStore 创建以 rootDir 为数据目录的配置仓库。
@@ -47,6 +49,9 @@ func (s *Store) List() ([]Profile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureBackupCommitRecoveredLocked(); err != nil {
+		return nil, err
+	}
 	profiles, err := s.readAll()
 	if err != nil {
 		return nil, err
@@ -66,6 +71,9 @@ func (s *Store) GetWithPassword(id string) (Profile, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureBackupCommitRecoveredLocked(); err != nil {
+		return Profile{}, "", err
+	}
 	profiles, err := s.readAll()
 	if err != nil {
 		return Profile{}, "", err
@@ -97,6 +105,9 @@ func (s *Store) Save(in Input) (Profile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureBackupCommitRecoveredLocked(); err != nil {
+		return Profile{}, err
+	}
 	profiles, err := s.readAll()
 	if err != nil {
 		return Profile{}, err
@@ -179,6 +190,9 @@ func (s *Store) TrustCert(id, sha256 string) (Profile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureBackupCommitRecoveredLocked(); err != nil {
+		return Profile{}, err
+	}
 	digest := strings.ToLower(strings.TrimSpace(sha256))
 	if !IsValidCertDigest(digest) {
 		return Profile{}, errors.New("证书指纹格式无效")
@@ -212,6 +226,9 @@ func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureBackupCommitRecoveredLocked(); err != nil {
+		return err
+	}
 	profiles, err := s.readAll()
 	if err != nil {
 		return err

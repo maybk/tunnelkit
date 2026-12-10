@@ -60,6 +60,9 @@ func (p SettingsPatch) Apply(current AppSettings) AppSettings {
 func (s *Store) GetSettings() (AppSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.ensureBackupCommitRecoveredLocked(); err != nil {
+		return DefaultSettings(), err
+	}
 	settings, err := s.readSettingsLocked()
 	settings.Revision = s.settingsRevision
 	return settings, err
@@ -70,6 +73,9 @@ func (s *Store) PatchSettings(patch SettingsPatch) (AppSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureBackupCommitRecoveredLocked(); err != nil {
+		return AppSettings{}, err
+	}
 	current, err := s.readSettingsLocked()
 	if err != nil {
 		return AppSettings{}, err
@@ -123,14 +129,22 @@ func (s *Store) quarantineCorruptSettingsLocked(cause error) (AppSettings, error
 	return def, nil
 }
 
-func (s *Store) writeSettingsLocked(settings AppSettings) error {
+func marshalSettingsDocument(settings AppSettings) ([]byte, error) {
 	// 修订号仅用于同一应用进程内的窗口同步。
 	settings.Revision = 0
 	data, err := storage.MarshalDocument(settingsSchemaVersion, settings)
 	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func (s *Store) writeSettingsLocked(settings AppSettings) error {
+	data, err := marshalSettingsDocument(settings)
+	if err != nil {
 		return err
 	}
-	return storage.WriteManagedFile(s.rootDir, s.settingsPath, append(data, '\n'))
+	return storage.WriteManagedFile(s.rootDir, s.settingsPath, data)
 }
 
 func normalizeAppSettings(settings AppSettings) AppSettings {

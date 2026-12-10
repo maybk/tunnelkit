@@ -36,6 +36,206 @@ export class AppSettings {
 }
 
 /**
+ * BackupExportOptions 控制配置备份导出的可选参数。
+ */
+export class BackupExportOptions {
+    "includeSecrets": boolean;
+    "passphrase": string;
+
+    /** Creates a new BackupExportOptions instance. */
+    constructor($$source: Partial<BackupExportOptions> = {}) {
+        if (!("includeSecrets" in $$source)) {
+            this["includeSecrets"] = false;
+        }
+        if (!("passphrase" in $$source)) {
+            this["passphrase"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BackupExportOptions instance from a string or object.
+     */
+    static createFrom($$source: any = {}): BackupExportOptions {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new BackupExportOptions($$parsedSource as Partial<BackupExportOptions>);
+    }
+}
+
+/**
+ * BackupImportMode 定义备份导入时与本地既有数据的合并策略。
+ */
+export enum BackupImportMode {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * BackupImportModeMerge 保留全部本地配置与应用设置，仅追加本地不存在的配置 ID。
+     */
+    BackupImportModeMerge = "merge",
+
+    /**
+     * BackupImportModeReplace 以备份快照整体替换本地连接配置、应用设置与对应密文。
+     */
+    BackupImportModeReplace = "replace",
+};
+
+/**
+ * BackupImportOptions 控制配置备份导入的合并策略与加密密码恢复选项。
+ */
+export class BackupImportOptions {
+    "mode": BackupImportMode;
+    "restoreSecrets": boolean;
+    "passphrase": string;
+
+    /** Creates a new BackupImportOptions instance. */
+    constructor($$source: Partial<BackupImportOptions> = {}) {
+        if (!("mode" in $$source)) {
+            this["mode"] = BackupImportMode.$zero;
+        }
+        if (!("restoreSecrets" in $$source)) {
+            this["restoreSecrets"] = false;
+        }
+        if (!("passphrase" in $$source)) {
+            this["passphrase"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BackupImportOptions instance from a string or object.
+     */
+    static createFrom($$source: any = {}): BackupImportOptions {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new BackupImportOptions($$parsedSource as Partial<BackupImportOptions>);
+    }
+}
+
+/**
+ * BackupImportResult 描述备份导入完成后的最新配置列表、应用设置与变更统计。
+ */
+export class BackupImportResult {
+    "profiles": Profile[];
+    "settings": AppSettings;
+    "mode": BackupImportMode;
+    "importedCount": number;
+    "skippedCount": number;
+    "secretsRestored": boolean;
+    "settingsRestored": boolean;
+    "disconnectedActiveVpn": boolean;
+
+    /** Creates a new BackupImportResult instance. */
+    constructor($$source: Partial<BackupImportResult> = {}) {
+        if (!("profiles" in $$source)) {
+            this["profiles"] = [];
+        }
+        if (!("settings" in $$source)) {
+            this["settings"] = (new AppSettings());
+        }
+        if (!("mode" in $$source)) {
+            this["mode"] = BackupImportMode.$zero;
+        }
+        if (!("importedCount" in $$source)) {
+            this["importedCount"] = 0;
+        }
+        if (!("skippedCount" in $$source)) {
+            this["skippedCount"] = 0;
+        }
+        if (!("secretsRestored" in $$source)) {
+            this["secretsRestored"] = false;
+        }
+        if (!("settingsRestored" in $$source)) {
+            this["settingsRestored"] = false;
+        }
+        if (!("disconnectedActiveVpn" in $$source)) {
+            this["disconnectedActiveVpn"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BackupImportResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): BackupImportResult {
+        const $$createField0_0 = $$createType1;
+        const $$createField1_0 = $$createType2;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("profiles" in $$parsedSource) {
+            $$parsedSource["profiles"] = $$createField0_0($$parsedSource["profiles"]);
+        }
+        if ("settings" in $$parsedSource) {
+            $$parsedSource["settings"] = $$createField1_0($$parsedSource["settings"]);
+        }
+        return new BackupImportResult($$parsedSource as Partial<BackupImportResult>);
+    }
+}
+
+/**
+ * BackupInspectResult 返回备份归档预检摘要及与本地配置的差异计数，不修改任何本地文件。
+ */
+export class BackupInspectResult {
+    "filePath": string;
+    "fileName": string;
+    "exportedAt": string;
+    "profileCount": number;
+    "localProfileCount": number;
+    "newProfileCount": number;
+    "skippedProfileCount": number;
+    "hasSettings": boolean;
+    "hasEncryptedSecrets": boolean;
+    "encryptedSecretCount": number;
+
+    /** Creates a new BackupInspectResult instance. */
+    constructor($$source: Partial<BackupInspectResult> = {}) {
+        if (!("filePath" in $$source)) {
+            this["filePath"] = "";
+        }
+        if (!("fileName" in $$source)) {
+            this["fileName"] = "";
+        }
+        if (!("exportedAt" in $$source)) {
+            this["exportedAt"] = "";
+        }
+        if (!("profileCount" in $$source)) {
+            this["profileCount"] = 0;
+        }
+        if (!("localProfileCount" in $$source)) {
+            this["localProfileCount"] = 0;
+        }
+        if (!("newProfileCount" in $$source)) {
+            this["newProfileCount"] = 0;
+        }
+        if (!("skippedProfileCount" in $$source)) {
+            this["skippedProfileCount"] = 0;
+        }
+        if (!("hasSettings" in $$source)) {
+            this["hasSettings"] = false;
+        }
+        if (!("hasEncryptedSecrets" in $$source)) {
+            this["hasEncryptedSecrets"] = false;
+        }
+        if (!("encryptedSecretCount" in $$source)) {
+            this["encryptedSecretCount"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BackupInspectResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): BackupInspectResult {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new BackupInspectResult($$parsedSource as Partial<BackupInspectResult>);
+    }
+}
+
+/**
  * Input 是创建或更新服务配置的输入参数。Password 为空时表示保留已保存的密码。
  */
 export class Input {
@@ -89,8 +289,8 @@ export class Input {
      * Creates a new Input instance from a string or object.
      */
     static createFrom($$source: any = {}): Input {
-        const $$createField10_0 = $$createType0;
-        const $$createField12_0 = $$createType0;
+        const $$createField10_0 = $$createType3;
+        const $$createField12_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("extraRoutes" in $$parsedSource) {
             $$parsedSource["extraRoutes"] = $$createField10_0($$parsedSource["extraRoutes"]);
@@ -185,8 +385,8 @@ export class Profile {
      * Creates a new Profile instance from a string or object.
      */
     static createFrom($$source: any = {}): Profile {
-        const $$createField9_0 = $$createType0;
-        const $$createField11_0 = $$createType0;
+        const $$createField9_0 = $$createType3;
+        const $$createField11_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("extraRoutes" in $$parsedSource) {
             $$parsedSource["extraRoutes"] = $$createField9_0($$parsedSource["extraRoutes"]);
@@ -222,4 +422,7 @@ export class SettingsPatch {
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Array($Create.Any);
+const $$createType0 = Profile.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = AppSettings.createFrom;
+const $$createType3 = $Create.Array($Create.Any);

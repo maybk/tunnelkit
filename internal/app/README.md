@@ -4,7 +4,7 @@
 
 ## 目录结构
 
-- `app.go`：应用依赖装配、启动期目录加固与无感迁移协调、Wails 服务注册、旧更新备份清理、会话恢复与 `vpn:state` / `update:state` / `settings:changed` 事件推送。
+- `app.go`：应用依赖装配、启动期目录加固、无感迁移与备份事务恢复、Wails 服务注册、旧更新清理、会话恢复与事件推送。
 - `csp.go`：桌面 WebView 静态资源 `Content-Security-Policy` 与 `X-Content-Type-Options` 响应头中间件。
 - `window.go`：主窗口尺寸、三端标题栏样式与关闭窗口隐藏至菜单栏钩子。
 - `updater_window.go`：三端无边框独立更新窗口配置、按需创建与关闭销毁单例管理及锁定态关闭拦截。

@@ -37,8 +37,17 @@ const fieldId = useId()
       </div>
       <slot name="actions" />
     </div>
-    <slot :field-id="forId ?? fieldId" />
-    <p v-if="error" role="alert" class="text-micro font-medium text-tone-danger-fg">
+    <slot
+      :field-id="forId ?? fieldId"
+      :error-id="error ? `${forId ?? fieldId}-error` : undefined"
+      :invalid="Boolean(error)"
+    />
+    <p
+      v-if="error"
+      :id="`${forId ?? fieldId}-error`"
+      role="alert"
+      class="text-micro font-medium text-tone-danger-fg"
+    >
       {{ error }}
     </p>
     <p v-else-if="description" class="text-micro text-muted-foreground">

@@ -302,6 +302,32 @@ func TestBackendArchitectureBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("internal/profile only imports allowed lower-layer packages", func(t *testing.T) {
+		profileDir := filepath.Join(repoRoot, "internal", "profile")
+		err := filepath.WalkDir(profileDir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			for _, imp := range parseFileImports(t, path) {
+				if strings.Contains(imp, "wailsapp/wails") ||
+					strings.HasPrefix(imp, "tunnelkit/fortivpn/engine") ||
+					(strings.HasPrefix(imp, "tunnelkit/internal/") &&
+						imp != "tunnelkit/internal/credentials" &&
+						imp != "tunnelkit/internal/storage") {
+					rel, _ := filepath.Rel(repoRoot, path)
+					t.Errorf("%s imports forbidden package %q", rel, imp)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk internal/profile: %v", err)
+		}
+	})
+
 	t.Run("internal/update only imports allowed lower-layer packages", func(t *testing.T) {
 		updateDir := filepath.Join(repoRoot, "internal", "update")
 		err := filepath.WalkDir(updateDir, func(path string, d fs.DirEntry, walkErr error) error {

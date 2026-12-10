@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"tunnelkit/fortivpn"
@@ -19,14 +20,23 @@ import (
 )
 
 type stubSessionConn struct {
-	events chan helperclient.Message
+	events   chan helperclient.Message
+	stopOnce sync.Once
 }
 
 func (c *stubSessionConn) Events() <-chan helperclient.Message { return c.events }
 func (c *stubSessionConn) Answer(context.Context, string, string, bool) error {
 	return nil
 }
-func (c *stubSessionConn) Stop(context.Context) error { return nil }
+func (c *stubSessionConn) Stop(context.Context) error {
+	c.stopOnce.Do(func() {
+		c.events <- helperclient.Message{
+			Event: &fortivpn.Event{Phase: fortivpn.PhaseDisconnected},
+		}
+		close(c.events)
+	})
+	return nil
+}
 func (c *stubSessionConn) Close() error {
 	return nil
 }
@@ -105,7 +115,7 @@ func TestLegacyV11BootstrapMigrationEndToEnd(t *testing.T) {
 
 	store := profile.NewStore(legacyRoot)
 
-	conn := &stubSessionConn{events: make(chan helperclient.Message)}
+	conn := &stubSessionConn{events: make(chan helperclient.Message, 1)}
 	var attachedTicket helperclient.Ticket
 	vpnSvc := vpn.NewService(legacyRoot, store, &stubBootstrapLauncher{
 		attachFn: func(_ context.Context, ticket helperclient.Ticket) (vpn.Conn, *fortivpn.Event, error) {
@@ -128,19 +138,22 @@ func TestLegacyV11BootstrapMigrationEndToEnd(t *testing.T) {
 		t.Fatalf("GetSettings after migration = (%+v, %v)", gotSettings, err)
 	}
 
-	// 验证旧 run/session.json 迁至 state/session.json 后可被 vpn.Service.Recover 无缝解密接管。
-	st := vpnSvc.Recover(context.Background())
-	if st.Status != vpn.StatusConnected || attachedTicket.Token != wantTicket.Token {
-		t.Fatalf("Recover after migration = (%+v, attached=%+v)", st, attachedTicket)
-	}
-	close(conn.events)
-
-	// 验证 ClearLog 对尚不存在日志走快路径不建 logs/ 目录。
+	// 在接入会话打开日志流之前，验证 ClearLog 对尚不存在日志走快路径不建 logs/ 目录。
 	if err := vpnSvc.ClearLog(saved.ID); err != nil {
 		t.Fatalf("ClearLog(missing) err = %v", err)
 	}
 	if _, err := os.Lstat(storage.LogsDir(legacyRoot)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("ClearLog on missing log must not create logs/, stat err = %v", err)
+	}
+
+	// 验证旧 run/session.json 迁至 state/session.json 后可被 vpn.Service.Recover 无缝解密接管，
+	// 并通过 Shutdown 等待事件流协程与日志句柄完整退出，避免与 Windows TempDir 清理竞态。
+	st := vpnSvc.Recover(context.Background())
+	if st.Status != vpn.StatusConnected || attachedTicket.Token != wantTicket.Token {
+		t.Fatalf("Recover after migration = (%+v, attached=%+v)", st, attachedTicket)
+	}
+	if err := vpnSvc.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown after Recover err = %v", err)
 	}
 }
 

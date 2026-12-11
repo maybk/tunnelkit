@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -425,5 +426,288 @@ func TestHelperWriterFailureArmsOrphanRecovery(t *testing.T) {
 	case <-runCtx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("orphan recovery timer was bypassed after writer failure")
+	}
+}
+
+func startConnectedTestHelper(t *testing.T, devName string, exitGrace time.Duration) (context.CancelFunc, *helperclient.Client, <-chan error) {
+	t.Helper()
+	gw := fortitest.NewGateway(fortitest.GatewayConfig{
+		Users:      map[string]string{"alice": "password123"},
+		AssignedIP: netip.MustParseAddr("10.212.0.10"),
+	})
+	t.Cleanup(gw.Close)
+
+	memDev := fortitest.NewMemDevice(devName, 1400)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	token, err := ipc.GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	t.Cleanup(cancelServe)
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- ServeListener(serveCtx, ln, Options{
+			TokenSHA256: ipc.HashToken(token),
+			streamLogs:  true,
+			Version:     "0.2.0-test",
+			ExitGrace:   exitGrace,
+			EngineOptions: []engine.Option{
+				engine.WithDevice(memDev),
+			},
+		})
+	}()
+
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("net.Dial: %v", err)
+	}
+	opCtx, cancelOp := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelOp()
+
+	cli, _, err := helperclient.ConnectDial(opCtx, ipc.NewConn(raw), token)
+	if err != nil {
+		_ = raw.Close()
+		t.Fatalf("ConnectDial: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+
+	cfg := fortivpn.Config{
+		Host:         gw.Host(),
+		Port:         gw.Port(),
+		Auth:         fortivpn.AuthPassword,
+		Username:     "alice",
+		Password:     fortivpn.NewSecret("password123"),
+		TrustedCerts: []string{gw.CertFingerprint()},
+	}
+	if err := cli.Start(opCtx, cfg); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	for {
+		select {
+		case msg, ok := <-cli.Events():
+			if !ok {
+				t.Fatal("events channel closed before PhaseConnected")
+			}
+			if msg.Event != nil && msg.Event.Phase == fortivpn.PhaseConnected {
+				return cancelServe, cli, serveDone
+			}
+		case <-opCtx.Done():
+			t.Fatal("timed out waiting for PhaseConnected")
+		}
+	}
+}
+
+func waitHelperDisconnected(t *testing.T, cli *helperclient.Client) string {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	var logs strings.Builder
+	for {
+		select {
+		case msg, ok := <-cli.Events():
+			if !ok {
+				t.Fatalf("events channel closed before PhaseDisconnected; logs so far:\n%s", logs.String())
+			}
+			if msg.LogLine != "" {
+				logs.WriteString(msg.LogLine)
+			}
+			if msg.Event != nil && msg.Event.Phase == fortivpn.PhaseDisconnected {
+				if msg.Event.Err != nil {
+					t.Fatalf("expected clean PhaseDisconnected, got err=%v", msg.Event.Err)
+				}
+				return logs.String()
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for PhaseDisconnected; logs so far:\n%s", logs.String())
+		}
+	}
+}
+
+func TestHelperFlushesLogsAndTerminalEventOnContextCancel(t *testing.T) {
+	cancelServe, cli, serveDone := startConnectedTestHelper(t, "utun96", 200*time.Millisecond)
+	cancelServe()
+
+	gotLogs := waitHelperDisconnected(t, cli)
+	signalIdx := strings.Index(gotLogs, "Termination signal received, stopping session.")
+	cancelIdx := strings.Index(gotLogs, "Cancelling threads...")
+	logoutIdx := strings.Index(gotLogs, "Logged out.")
+	if signalIdx < 0 {
+		t.Fatalf("missing termination signal log line; got:\n%s", gotLogs)
+	}
+	if cancelIdx < 0 || logoutIdx < 0 {
+		t.Fatalf("missing graceful teardown logs; got:\n%s", gotLogs)
+	}
+	if signalIdx > cancelIdx || cancelIdx > logoutIdx {
+		t.Fatalf("unexpected teardown log ordering; got:\n%s", gotLogs)
+	}
+
+	_ = cli.Close()
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("ServeListener returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeListener did not exit after client closed")
+	}
+}
+
+func TestHelperExitsPromptlyOnContextCancelBeforeStart(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	defer ln.Close()
+
+	token, err := ipc.GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	defer cancelServe()
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- ServeListener(serveCtx, ln, Options{
+			TokenSHA256:  ipc.HashToken(token),
+			HelloTimeout: 10 * time.Second,
+			ExitGrace:    200 * time.Millisecond,
+		})
+	}()
+
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("net.Dial: %v", err)
+	}
+	opCtx, cancelOp := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelOp()
+
+	cli, _, err := helperclient.ConnectDial(opCtx, ipc.NewConn(raw), token)
+	if err != nil {
+		_ = raw.Close()
+		t.Fatalf("ConnectDial: %v", err)
+	}
+	defer cli.Close()
+
+	cancelServe()
+
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("ServeListener returned error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ServeListener did not exit promptly when cancelled before start")
+	}
+
+	select {
+	case _, ok := <-cli.Events():
+		if ok {
+			t.Fatal("expected client events channel to close after pre-start cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("client connection was not closed after pre-start cancellation")
+	}
+}
+
+func TestHelperContextCancelUnblocksSlowClientAfterExitGrace(t *testing.T) {
+	cancelServe, cli, serveDone := startConnectedTestHelper(t, "utun97", 40*time.Millisecond)
+	cancelServe()
+
+	_ = waitHelperDisconnected(t, cli)
+
+	// Intentionally keep cli open to verify ExitGrace still forces teardown.
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("ServeListener returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeListener did not force-close idle client after ExitGrace")
+	}
+
+	select {
+	case _, ok := <-cli.Events():
+		if ok {
+			t.Fatal("expected slow client connection to close after ExitGrace")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("slow client events channel remained open after helper exited")
+	}
+}
+
+func TestHelperRejectsStartAfterShutdownBegins(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	token, err := ipc.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	r := &sessionRunner{
+		runCtx:     runCtx,
+		cancelRun:  cancelRun,
+		ln:         ln,
+		opts:       Options{TokenSHA256: ipc.HashToken(token)},
+		state:      newSessionState(0),
+		closing:    true,
+		engineDone: make(chan struct{}),
+	}
+
+	serverRaw, clientRaw := net.Pipe()
+	defer serverRaw.Close()
+	defer clientRaw.Close()
+
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		r.handleClient(ipc.NewConn(serverRaw))
+	}()
+
+	cli, _, err := helperclient.ConnectDial(ctx, ipc.NewConn(clientRaw), token)
+	if err != nil {
+		t.Fatalf("ConnectDial: %v", err)
+	}
+	defer cli.Close()
+
+	cfg := fortivpn.Config{
+		Host:     "vpn.example.com",
+		Port:     443,
+		Auth:     fortivpn.AuthPassword,
+		Username: "alice",
+		Password: fortivpn.NewSecret("password123"),
+	}
+	err = cli.Start(ctx, cfg)
+	if err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Fatalf("expected shutting down error, got %v", err)
+	}
+	if r.started.Load() {
+		t.Fatal("session must not start after shutdown begins")
+	}
+
+	_ = cli.Close()
+	select {
+	case <-handled:
+	case <-time.After(time.Second):
+		t.Fatal("handleClient did not exit after client closed")
 	}
 }

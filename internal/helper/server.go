@@ -96,20 +96,25 @@ func ServeListener(ctx context.Context, ln net.Listener, opts Options) error {
 	return serveListener(ctx, ln, opts, NewLogger(logFile))
 }
 
+const shutdownFlushTimeout = 2 * time.Second
+
 type sessionRunner struct {
-	runCtx       context.Context
-	cancelRun    context.CancelFunc
-	ln           net.Listener
-	opts         Options
-	logger       *slog.Logger
-	state        *sessionState
-	helloTimer   *time.Timer
-	started      atomic.Bool
-	engineCancel atomic.Pointer[context.CancelFunc]
-	engineDone   chan struct{}
-	leaseMu      sync.Mutex
-	orphanTimer  *time.Timer
-	orphanEpoch  uint64
+	runCtx        context.Context
+	cancelRun     context.CancelFunc
+	ln            net.Listener
+	opts          Options
+	logger        *slog.Logger
+	state         *sessionState
+	helloTimer    *time.Timer
+	started       atomic.Bool
+	lifecycleMu   sync.Mutex
+	closing       bool
+	stopRequested bool
+	engineCancel  context.CancelFunc
+	engineDone    chan struct{}
+	leaseMu       sync.Mutex
+	orphanTimer   *time.Timer
+	orphanEpoch   uint64
 }
 
 func serveListener(ctx context.Context, ln net.Listener, opts Options, logger *slog.Logger) error {
@@ -143,33 +148,84 @@ func serveListener(ctx context.Context, ln net.Listener, opts Options, logger *s
 	go func() {
 		<-runCtx.Done()
 		_ = ln.Close()
-		state.CloseClient()
 	}()
 
 	defer r.stopOrphanTimer()
 
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		acceptErr error
+	)
 	for {
 		rawConn, err := ln.Accept()
 		if err != nil {
-			if runCtx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				break
+			if runCtx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+				acceptErr = err
 			}
-			return err
+			break
 		}
 		wg.Go(func() {
 			r.handleClient(ipc.NewConn(rawConn))
 		})
 	}
 
-	if r.started.Load() {
-		if cancelFn := r.engineCancel.Load(); cancelFn != nil {
-			(*cancelFn)()
+	r.shutdown(ctx, &wg)
+	return acceptErr
+}
+
+func (r *sessionRunner) isClosing() bool {
+	r.lifecycleMu.Lock()
+	closing := r.closing
+	r.lifecycleMu.Unlock()
+	return closing
+}
+
+func (r *sessionRunner) shutdown(outerCtx context.Context, wg *sync.WaitGroup) {
+	r.lifecycleMu.Lock()
+	r.closing = true
+	started := r.started.Load()
+	stopRequested := r.stopRequested
+	cancelEngine := r.engineCancel
+	r.lifecycleMu.Unlock()
+
+	r.stopOrphanTimer()
+
+	if !started {
+		r.state.CloseClient()
+		wg.Wait()
+		return
+	}
+
+	// Initiate and drain: keep the active IPC channel open until the engine
+	// finishes graceful teardown and flushes its trailing logs and terminal event.
+	select {
+	case <-r.engineDone:
+	default:
+		if outerCtx.Err() != nil && !stopRequested && r.logger != nil {
+			r.logger.Info("Termination signal received, stopping session.")
+		}
+		if cancelEngine != nil {
+			cancelEngine()
 		}
 		<-r.engineDone
 	}
-	wg.Wait()
-	return nil
+
+	// Teardown: give the client a bounded grace window to read the flushed
+	// terminal event and close on its own before forcing the connection shut.
+	clientsDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(clientsDone)
+	}()
+
+	timer := time.NewTimer(r.opts.ExitGrace)
+	defer timer.Stop()
+	select {
+	case <-clientsDone:
+	case <-timer.C:
+		r.state.CloseClient()
+		<-clientsDone
+	}
 }
 
 func (r *sessionRunner) stopOrphanTimer() {
@@ -234,7 +290,7 @@ func (r *sessionRunner) handleClient(conn *ipc.Conn) {
 	}
 	r.stopOrphanTimer()
 	defer func() {
-		if r.state.ClearClient(conn) && r.started.Load() {
+		if r.state.ClearClient(conn) && r.started.Load() && !r.isClosing() {
 			r.scheduleOrphanTimer()
 		}
 	}()
@@ -286,15 +342,25 @@ func (r *sessionRunner) handleStartOrRecover(conn *ipc.Conn, msg ipc.Envelope) {
 			return
 		}
 	}
+	r.lifecycleMu.Lock()
+	if r.closing || r.runCtx.Err() != nil {
+		r.lifecycleMu.Unlock()
+		_ = conn.Send(ipc.TypeResult, msg.ID, ipc.ResultData{ID: msg.ID, Error: "session is shutting down"})
+		return
+	}
 	if !r.started.CompareAndSwap(false, true) {
+		r.lifecycleMu.Unlock()
 		_ = conn.Send(ipc.TypeResult, msg.ID, ipc.ResultData{ID: msg.ID, Error: "session already started"})
 		return
 	}
-	r.helloTimer.Stop()
-	_ = conn.Send(ipc.TypeResult, msg.ID, ipc.ResultData{ID: msg.ID})
+	eCtx, eCancel := context.WithCancel(context.Background())
+	r.engineCancel = eCancel
+	r.lifecycleMu.Unlock()
 
-	eCtx, eCancel := context.WithCancel(r.runCtx)
-	r.engineCancel.Store(&eCancel)
+	if r.helloTimer != nil {
+		r.helloTimer.Stop()
+	}
+	_ = conn.Send(ipc.TypeResult, msg.ID, ipc.ResultData{ID: msg.ID})
 
 	engOpts := make([]engine.Option, 0, len(r.opts.EngineOptions)+2)
 	if r.logger != nil {
@@ -306,6 +372,11 @@ func (r *sessionRunner) handleStartOrRecover(conn *ipc.Conn, msg ipc.Envelope) {
 	engOpts = append(engOpts, r.opts.EngineOptions...)
 
 	go func(cfg fortivpn.Config) {
+		defer func() {
+			eCancel()
+			close(r.engineDone)
+			_ = r.ln.Close()
+		}()
 		var err error
 		if len(recoveryData.Journal) > 0 {
 			err = engine.ImportRecoveryJournal(r.opts.JournalPath, recoveryData.Journal)
@@ -320,18 +391,9 @@ func (r *sessionRunner) handleStartOrRecover(conn *ipc.Conn, msg ipc.Envelope) {
 		} else {
 			r.state.OnEvent(fortivpn.Event{Phase: fortivpn.PhaseDisconnected, Err: fortivpn.WrapError(fortivpn.CodeNetcfgFailed, "恢复网络配置失败", err)})
 		}
-		flushCtx, flushCancel := context.WithTimeout(r.runCtx, 2*time.Second)
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), shutdownFlushTimeout)
 		r.state.FlushEvents(flushCtx)
 		flushCancel()
-		_ = r.ln.Close()
-		close(r.engineDone)
-		timer := time.NewTimer(r.opts.ExitGrace)
-		select {
-		case <-timer.C:
-		case <-r.runCtx.Done():
-			timer.Stop()
-		}
-		r.cancelRun()
 	}(startData.Config)
 }
 
@@ -350,8 +412,12 @@ func (r *sessionRunner) handleAnswer(conn *ipc.Conn, msg ipc.Envelope) {
 
 func (r *sessionRunner) handleStop(conn *ipc.Conn, msg ipc.Envelope) bool {
 	_ = conn.Send(ipc.TypeResult, msg.ID, ipc.ResultData{ID: msg.ID})
-	if cancelFn := r.engineCancel.Load(); cancelFn != nil {
-		(*cancelFn)()
+	r.lifecycleMu.Lock()
+	r.stopRequested = true
+	cancelFn := r.engineCancel
+	r.lifecycleMu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
 		return false
 	}
 	r.cancelRun()

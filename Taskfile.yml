@@ -5,8 +5,8 @@ vars:
   BIN_DIR: "bin"
   PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "pnpm"}}'
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
-  GOLANGCI_LINT_VERSION: v2.15.0
-  GOVULNCHECK_VERSION: v1.10.0
+  GOLANGCI_LINT_VERSION: v2.16.0
+  GOVULNCHECK_VERSION: v1.11.0
   MACOS_MIN_VERSION: "13.3"
   MACOS_MIN_PLIST_VERSION: '{{if eq (len (splitList "." .MACOS_MIN_VERSION)) 2}}{{.MACOS_MIN_VERSION}}.0{{else}}{{.MACOS_MIN_VERSION}}{{end}}'
   # Target OS for build/package/run. Defaults to the host OS, and is overridden

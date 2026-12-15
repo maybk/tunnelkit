@@ -128,13 +128,13 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v2.16.0
 
       - name: Run Go vulnerability scan
         shell: bash
         run: |
           set -euo pipefail
-          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
       - name: Run build and release contract tests
         shell: bash

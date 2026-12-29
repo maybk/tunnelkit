@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 )
 
 func TestCheckerStateCheckTransitionsAndRevisionMonotonicity(t *testing.T) {
@@ -300,61 +302,83 @@ func TestCheckerStateCancelDownloadAndInstallFailureRecovery(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func TestCheckerCheckDeduplicatesConcurrentRequests(t *testing.T) {
-	var hits atomic.Int32
-	entered := make(chan struct{})
-	release := make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		var hits atomic.Int32
+		entered := make(chan struct{})
+		release := make(chan struct{})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if hits.Add(1) == 1 {
-			close(entered)
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if hits.Add(1) == 1 {
+					close(entered)
+				}
+				<-release
+				body := `{
+					"tag_name": "v1.2.0",
+					"html_url": "https://github.com/maybk/tunnelkit/releases/tag/v1.2.0",
+					"assets": []
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    req,
+				}, nil
+			}),
 		}
-		<-release
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"tag_name": "v1.2.0",
-			"html_url": "https://github.com/maybk/tunnelkit/releases/tag/v1.2.0",
-			"assets": []
-		}`))
-	}))
-	defer srv.Close()
 
-	checker := NewChecker(
-		"1.1.0",
-		WithHTTPClient(srv.Client()),
-		WithReleaseURLs(srv.URL),
-		WithProxyPrefix(""),
-	)
+		checker := NewChecker(
+			"1.1.0",
+			WithHTTPClient(client),
+			WithReleaseURLs("https://api.github.com/repos/maybk/tunnelkit/releases/latest"),
+			WithProxyPrefix(""),
+		)
 
-	const workers = 4
-	results := make(chan Info, workers)
-	errs := make(chan error, workers)
+		const workers = 4
+		results := make(chan Info, workers)
+		errs := make(chan error, workers)
 
-	go func() {
-		info, err := checker.Check(context.Background())
-		results <- info
-		errs <- err
-	}()
-	<-entered
-
-	for range workers - 1 {
 		go func() {
-			info, err := checker.Check(context.Background())
+			info, err := checker.Check(t.Context())
 			results <- info
 			errs <- err
 		}()
-	}
+		<-entered
 
-	close(release)
-	for range workers {
-		if err := <-errs; err != nil {
-			t.Fatalf("concurrent Check failed: %v", err)
+		for range workers - 1 {
+			go func() {
+				info, err := checker.Check(t.Context())
+				results <- info
+				errs <- err
+			}()
 		}
-		if info := <-results; info.LatestVersion != "1.2.0" || !info.HasUpdate {
-			t.Fatalf("unexpected concurrent Check info: %+v", info)
+
+		// 等待其余并发调用全部进入 Check 并挂载到同一在途请求后再放行响应，消除调度竞态。
+		synctest.Wait()
+		select {
+		case err := <-errs:
+			t.Fatalf("concurrent Check returned before in-flight response was released: %v", err)
+		default:
 		}
-	}
-	if got := hits.Load(); got != 1 {
-		t.Fatalf("HTTP hits = %d, want 1 (singleflight)", got)
-	}
+
+		close(release)
+		for range workers {
+			if err := <-errs; err != nil {
+				t.Fatalf("concurrent Check failed: %v", err)
+			}
+			if info := <-results; info.LatestVersion != "1.2.0" || !info.HasUpdate {
+				t.Fatalf("unexpected concurrent Check info: %+v", info)
+			}
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("HTTP hits = %d, want 1 (singleflight)", got)
+		}
+	})
 }

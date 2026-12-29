@@ -223,10 +223,9 @@ func Run(assets embed.FS) error {
 				showMainWindow(mainWindow, icons.appIcon)
 			},
 		},
-		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: false,
-		},
-		Linux: linuxAppOptions(),
+		Mac:     macAppOptions(),
+		Windows: windowsAppOptions(),
+		Linux:   linuxAppOptions(),
 	})
 
 	mainWindow = createMainWindow(wailsApp, initialSettings.Theme)
@@ -281,9 +280,22 @@ func bindVPNListener(vpnService *vpn.Service, refreshTray func(), emit func(vpn.
 	})
 }
 
+func macAppOptions() application.MacOptions {
+	return application.MacOptions{
+		ApplicationShouldTerminateAfterLastWindowClosed: false,
+	}
+}
+
+func windowsAppOptions() application.WindowsOptions {
+	return application.WindowsOptions{
+		DisableQuitOnLastWindowClosed: true,
+	}
+}
+
 func linuxAppOptions() application.LinuxOptions {
 	return application.LinuxOptions{
-		ApplicationID: ApplicationID,
+		ApplicationID:                 ApplicationID,
+		DisableQuitOnLastWindowClosed: true,
 	}
 }
 

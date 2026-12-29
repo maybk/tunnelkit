@@ -23,6 +23,20 @@ if [ -n "$custom_tarball_sources" ]; then
   exit 1
 fi
 
+go_wails_version="$(
+  awk '/github\.com\/wailsapp\/wails\/v3[[:space:]]+/ { sub(/\015$/, ""); print $2; exit }' \
+    "$repo_root/go.mod"
+)"
+frontend_wails_version="$(
+  sed -n 's/^[[:space:]]*"@wailsio\/runtime":[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$repo_root/frontend/package.json" | head -n 1 | tr -d '\r'
+)"
+if [[ ! "$go_wails_version" =~ ^v3\.[0-9]+\.[0-9]+$ ]] ||
+  [ "${go_wails_version#v}" != "$frontend_wails_version" ]; then
+  echo "go.mod Wails version (${go_wails_version:-<missing>}) must exactly match frontend/package.json @wailsio/runtime (${frontend_wails_version:-<missing>})" >&2
+  exit 1
+fi
+
 read_info_quoted_field() {
   local field="$1"
   local raw_line re

@@ -24,10 +24,13 @@ type iconSet struct {
 	trayColorIcon    []byte // Linux StatusNotifierItem 彩色 PNG
 }
 
-// trayIcon 描述某个平台的托盘图标装配方式。
-type trayIcon struct {
-	icon     []byte
-	template bool // 仅 macOS：交由 AppKit 按菜单栏外观着色
+// trayPlatformConfig 描述单个平台的托盘图标、展示标识与点击交互策略。
+type trayPlatformConfig struct {
+	icon             []byte
+	template         bool   // 仅 macOS：交由 AppKit 按菜单栏外观着色
+	label            string // Linux StatusNotifierItem 用作 D-Bus Title/Id 及 ToolTip 主标题
+	tooltip          string // 非 Linux 悬停提示；Linux 已由 label 作为主标题，留空避免重复两行
+	clickShowsWindow bool   // Windows/Linux 左键唤起主窗口；macOS 留空走原生左/右键弹出菜单
 }
 
 func loadIcons(assets fs.FS) (iconSet, error) {
@@ -52,14 +55,28 @@ func loadIcons(assets fs.FS) (iconSet, error) {
 	return icons, nil
 }
 
-func (s iconSet) trayIconForPlatform(goos string) trayIcon {
+func (s iconSet) trayConfigForPlatform(goos string) trayPlatformConfig {
 	switch goos {
 	case "darwin":
-		return trayIcon{icon: s.trayTemplateIcon, template: true}
+		return trayPlatformConfig{
+			icon:     s.trayTemplateIcon,
+			template: true,
+			tooltip:  ApplicationName,
+		}
 	case "windows":
-		return trayIcon{icon: s.trayWindowsIcon}
+		return trayPlatformConfig{
+			icon:             s.trayWindowsIcon,
+			tooltip:          ApplicationName,
+			clickShowsWindow: true,
+		}
 	default:
-		return trayIcon{icon: s.trayColorIcon}
+		// Wails v3.2+ Linux StatusNotifierItem 以 label 作为 D-Bus Title/Id 及 ToolTip 主标题（未设置时默认回退 "Wails"），
+		// tooltip 会作为副描述展示在主标题下方，因此留空以避免悬停出现两行重复应用名。
+		return trayPlatformConfig{
+			icon:             s.trayColorIcon,
+			label:            ApplicationName,
+			clickShowsWindow: true,
+		}
 	}
 }
 
@@ -155,21 +172,21 @@ func (t *trayController) init(deps trayDeps) {
 	checkUpdate := deps.checkUpdate
 	openUpdater := deps.openUpdater
 	tray := wailsApp.SystemTray.New()
-	if icon := icons.trayIconForPlatform(runtime.GOOS); icon.template {
-		tray.SetTemplateIcon(icon.icon)
+	cfg := icons.trayConfigForPlatform(runtime.GOOS)
+	if cfg.template {
+		tray.SetTemplateIcon(cfg.icon)
 	} else {
-		tray.SetIcon(icon.icon)
+		tray.SetIcon(cfg.icon)
 	}
-	tray.SetTooltip(ApplicationName)
-	if runtime.GOOS == "linux" {
-		// Wails v3 Linux StatusNotifierItem 暂未实现 setTooltip，其 D-Bus Title/Id/ToolTip 均取自 label（未设置时默认回退为 "Wails"）。
-		tray.SetLabel(ApplicationName)
+	if cfg.tooltip != "" {
+		tray.SetTooltip(cfg.tooltip)
+	}
+	if cfg.label != "" {
+		tray.SetLabel(cfg.label)
 	}
 
 	showWindow := func() { showMainWindow(mainWindow, icons.appIcon) }
-	if runtime.GOOS != "darwin" {
-		// Windows 与 Linux（StatusNotifierItem Activate）下左键点击托盘图标直接唤起主窗口，右键打开托盘菜单；
-		// macOS 保持 clickHandler 为空以使用系统原生的左/右键弹出菜单栏行为。
+	if cfg.clickShowsWindow {
 		tray.OnClick(showWindow)
 	}
 	runAsync := func(name string, fn func(context.Context) error) {

@@ -87,13 +87,6 @@ func TestLoadIconsAndPlatformSelection(t *testing.T) {
 			bodyWidth, bodyHeight, minX, minY, maxX, maxY)
 	}
 
-	if icon := loaded.trayIconForPlatform("darwin"); !icon.template || !bytes.Equal(icon.icon, loaded.trayTemplateIcon) {
-		t.Fatal("darwin must use trayTemplateIcon in template mode")
-	}
-
-	if icon := loaded.trayIconForPlatform("windows"); icon.template || !bytes.Equal(icon.icon, loaded.trayWindowsIcon) {
-		t.Fatal("windows must use the full-color multi-frame tray ICO in non-template mode")
-	}
 	sizes := icoFrameSizes(t, loaded.trayWindowsIcon)
 	for _, want := range []int{16, 20, 24, 32} {
 		if !sizes[want] {
@@ -108,8 +101,46 @@ func TestLoadIconsAndPlatformSelection(t *testing.T) {
 	if trayColorImg.Bounds().Dx() != 64 || trayColorImg.Bounds().Dy() != 64 {
 		t.Fatalf("trayColorIcon size = %dx%d, want 64x64", trayColorImg.Bounds().Dx(), trayColorImg.Bounds().Dy())
 	}
-	if icon := loaded.trayIconForPlatform("linux"); icon.template || !bytes.Equal(icon.icon, loaded.trayColorIcon) {
-		t.Fatal("linux must use 64x64 full-color trayColorIcon in non-template mode")
+
+	cases := []struct {
+		goos                 string
+		wantIcon             []byte
+		wantTemplate         bool
+		wantLabel            string
+		wantTooltip          string
+		wantClickShowsWindow bool
+	}{
+		{
+			goos:                 "darwin",
+			wantIcon:             loaded.trayTemplateIcon,
+			wantTemplate:         true,
+			wantTooltip:          ApplicationName,
+			wantClickShowsWindow: false,
+		},
+		{
+			goos:                 "windows",
+			wantIcon:             loaded.trayWindowsIcon,
+			wantTooltip:          ApplicationName,
+			wantClickShowsWindow: true,
+		},
+		{
+			goos:                 "linux",
+			wantIcon:             loaded.trayColorIcon,
+			wantLabel:            ApplicationName,
+			wantClickShowsWindow: true,
+		},
+	}
+	for _, tc := range cases {
+		got := loaded.trayConfigForPlatform(tc.goos)
+		if !bytes.Equal(got.icon, tc.wantIcon) ||
+			got.template != tc.wantTemplate ||
+			got.label != tc.wantLabel ||
+			got.tooltip != tc.wantTooltip ||
+			got.clickShowsWindow != tc.wantClickShowsWindow {
+			t.Fatalf("trayConfigForPlatform(%q) = {iconLen:%d template:%v label:%q tooltip:%q clickShowsWindow:%v}, want {iconLen:%d template:%v label:%q tooltip:%q clickShowsWindow:%v}",
+				tc.goos, len(got.icon), got.template, got.label, got.tooltip, got.clickShowsWindow,
+				len(tc.wantIcon), tc.wantTemplate, tc.wantLabel, tc.wantTooltip, tc.wantClickShowsWindow)
+		}
 	}
 }
 
@@ -492,5 +523,17 @@ func TestWithSecurityHeadersInjectsCSPAndNosniff(t *testing.T) {
 	}
 	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
+func TestPlatformAppOptionsKeepTrayResident(t *testing.T) {
+	if macOpts := macAppOptions(); macOpts.ApplicationShouldTerminateAfterLastWindowClosed {
+		t.Fatalf("macAppOptions().ApplicationShouldTerminateAfterLastWindowClosed = true, want false")
+	}
+	if winOpts := windowsAppOptions(); !winOpts.DisableQuitOnLastWindowClosed {
+		t.Fatalf("windowsAppOptions().DisableQuitOnLastWindowClosed = false, want true")
+	}
+	if linuxOpts := linuxAppOptions(); !linuxOpts.DisableQuitOnLastWindowClosed {
+		t.Fatalf("linuxAppOptions().DisableQuitOnLastWindowClosed = false, want true")
 	}
 }
